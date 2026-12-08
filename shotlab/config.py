@@ -51,6 +51,8 @@ class PoseConfig:
     min_detection_confidence: float = 0.5
     min_presence_confidence: float = 0.5
     min_tracking_confidence: float = 0.5
+    initial_target: str = "largest"
+    """Cómo elegir al tirador al principio: largest (el más grande), center (el más centrado), left o right."""
     track_max_jump: float = 1.5
     """Salto máximo del centro del torso entre frames, en unidades de torso, para seguir siendo la misma persona."""
     track_reacquire_s: float = 1.0
