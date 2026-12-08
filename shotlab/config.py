@@ -96,17 +96,19 @@ class MetricsConfig:
 
 @dataclass
 class PhaseConfig:
-    min_wrist_speed: float = 4.0
+    min_wrist_speed: float = 3.0
     """Velocidad vertical mínima de la muñeca de tiro (torsos/s) para considerar un tiro."""
     min_wrist_above_shoulder: float = 0.3
     """La muñeca debe subir al menos esto por encima del hombro (torsos) cerca del pico."""
     above_shoulder_search_s: float = 0.35
     min_shot_separation_s: float = 1.5
-    release_search_before_s: float = 0.10
+    release_search_before_s: float = 0.15
     release_search_after_s: float = 0.30
     """Ventana de búsqueda del release alrededor del pico de velocidad de la muñeca."""
     release_elbow_vel_frac: float = 0.10
     """Release = primer frame tras el pico de extensión del codo en que su velocidad angular cae por debajo de esta fracción del pico."""
+    release_wrist_vel_frac: float = 0.25
+    """Si no se ve el codo: release = cuando la velocidad de subida de la muñeca cae por debajo de esta fracción del pico."""
     min_elbow_ext_speed: float = 150.0
     """Velocidad mínima de extensión del codo (grados/s) para usar el criterio del codo."""
     load_search_s: float = 1.2

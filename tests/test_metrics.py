@@ -1,0 +1,76 @@
+import numpy as np
+import pytest
+
+from shotlab.config import Config
+from shotlab.metrics import (
+    angle_deg,
+    body_scale,
+    compute_angles,
+    detect_shooting_hand,
+    facing_direction,
+    inclination_deg,
+)
+from shotlab.signals import smooth_keypoints
+from shotlab.synthetic import synthetic_shots
+
+
+def test_angle_known_values():
+    b = np.array([[0.0, 0.0]] * 4)
+    a = np.array([[1, 0], [1, 0], [1, 0], [1, 1]], float)
+    c = np.array([[0, 1], [-1, 0], [1, 0], [-1, -1]], float)
+    np.testing.assert_allclose(angle_deg(a, b, c), [90, 180, 0, 180], atol=1e-9)
+
+
+def test_angle_is_rotation_and_scale_invariant():
+    rng = np.random.default_rng(1)
+    a, b, c = rng.normal(size=(3, 50, 2))
+    base = angle_deg(a, b, c)
+    th = 0.7
+    R = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
+    np.testing.assert_allclose(angle_deg(3 * a @ R.T + 5, 3 * b @ R.T + 5, 3 * c @ R.T + 5), base, atol=1e-9)
+
+
+def test_angle_degenerate_and_nan():
+    out = angle_deg(np.array([[0, 0], [np.nan, 0]]), np.array([[0, 0], [0, 0]]), np.array([[1, 0], [1, 0]]))
+    assert np.isnan(out).all()
+
+
+def test_inclination_signs():
+    hip = np.array([[0.0, 0.0]])
+    assert inclination_deg(hip, np.array([[0.0, -1.0]]))[0] == pytest.approx(0)
+    assert inclination_deg(hip, np.array([[1.0, -1.0]]), facing=1)[0] == pytest.approx(45)
+    assert inclination_deg(hip, np.array([[1.0, -1.0]]), facing=-1)[0] == pytest.approx(-45)
+    assert inclination_deg(hip, np.array([[-1.0, -1.0]]), facing=-1)[0] == pytest.approx(45)
+
+
+@pytest.mark.parametrize("hand,facing", [("right", 1), ("left", 1), ("right", -1), ("left", -1)])
+def test_hand_and_facing_detection(hand, facing):
+    df, _ = synthetic_shots(fps=60, hand=hand, facing=facing, noise_px=1.0)
+    sm, _ = smooth_keypoints(df, 60, Config().signals)
+    res = detect_shooting_hand(sm)
+    assert res.side == hand
+    assert res.confidence > 0.5
+    assert facing_direction(sm) == facing
+
+
+def test_angles_match_synthetic_profile():
+    cfg = Config()
+    df, truth = synthetic_shots(fps=120, knee_min=110, elbow_set=55, elbow_release=170)
+    sm, _ = smooth_keypoints(df, 120, cfg.signals)
+    sc = body_scale(sm, cfg.metrics)
+    ang = compute_angles(sm, "right", sc, 120, cfg.signals)
+    assert sc.torso_px == pytest.approx(120, rel=0.02)
+    assert np.nanmin(ang["knee"]) == pytest.approx(110, abs=1.5)
+    i = int(np.argmin(np.abs(ang["t"] - truth[0].release_t)))
+    assert ang["elbow"].iat[i] == pytest.approx(170, abs=2)
+    assert ang["trunk_lean"].median() == pytest.approx(10, abs=0.5)
+
+
+def test_height_cm_scale():
+    cfg = Config()
+    cfg.metrics.height_cm = 150
+    df, _ = synthetic_shots(fps=60)
+    sm, _ = smooth_keypoints(df, 60, cfg.signals)
+    sc = body_scale(sm, cfg.metrics)
+    assert sc.cm_per_px is not None and sc.stature_px is not None
+    assert sc.stature_px * sc.cm_per_px == pytest.approx(150)
