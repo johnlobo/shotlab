@@ -1,0 +1,198 @@
+"use strict";
+// Visor ShotLab: sin frameworks. Todo el texto se inserta con textContent (nunca innerHTML con datos).
+
+const METRICS = [
+  ["elbow_at_load_deg", "Codo en carga", "°", 0],
+  ["elbow_set_point_deg", "Codo en set point", "°", 0],
+  ["elbow_at_release_deg", "Codo en release", "°", 0],
+  ["knee_flexion_deg", "Flexión de rodilla", "°", 0],
+  ["knee_min_deg", "Rodilla mínima", "°", 0],
+  ["hip_at_release_deg", "Cadera en release", "°", 0],
+  ["trunk_lean_at_release_deg", "Tronco en release", "°", 0],
+  ["release_height_rel_stature", "Altura release (× estatura)", "", 2],
+  ["release_height_torso", "Altura release (torsos)", "", 2],
+  ["release_height_cm", "Altura release", " cm", 0],
+  ["load_duration_s", "Duración carga", " s", 3],
+  ["rise_duration_s", "Duración subida", " s", 3],
+  ["load_to_release_s", "Carga → release", " s", 3],
+  ["follow_through_s", "Follow-through", " s", 3],
+];
+
+const app = document.getElementById("app");
+
+function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return e;
+}
+
+async function getJSON(url) {
+  const r = await fetch(url, { credentials: "same-origin" });
+  if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+  return r.json();
+}
+
+function fmtDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d)) return iso;
+  return d.toLocaleString("es-ES", { dateStyle: "medium", timeStyle: "short" });
+}
+
+function fmt(v, nd) {
+  return v === null || v === undefined || !isFinite(v) ? "—" : Number(v).toFixed(nd);
+}
+
+function meanSd(vals) {
+  const v = vals.filter((x) => x !== null && x !== undefined && isFinite(x));
+  if (!v.length) return [null, null];
+  const m = v.reduce((a, b) => a + b, 0) / v.length;
+  if (v.length < 2) return [m, null];
+  const sd = Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1));
+  return [m, sd];
+}
+
+async function renderList() {
+  document.title = "ShotLab";
+  app.replaceChildren(el("p", { class: "muted" }, "Cargando sesiones…"));
+  let items;
+  try {
+    items = await getJSON("/api/sessions");
+  } catch (e) {
+    app.replaceChildren(el("p", { class: "warn" }, "No se pudieron cargar las sesiones: " + e.message));
+    return;
+  }
+  if (!items.length) {
+    app.replaceChildren(el("h1", {}, "Sesiones"), el("p", { class: "muted" },
+      "Aún no hay sesiones. Analiza un vídeo con: python -m shotlab analyze <vídeo> --player <nombre>"));
+    return;
+  }
+  const list = el("ul", { class: "list" }, items.map((s) =>
+    el("li", {}, el("a", { class: "card", href: "#/s/" + encodeURIComponent(s.id) },
+      el("div", { class: "player" }, s.player || "¿?"),
+      el("div", { class: "muted small" }, fmtDate(s.recorded_at)),
+      el("div", { class: "small" }, s.video || ""),
+      el("div", { class: "badges" },
+        el("span", { class: "badge" }, `${s.n_shots ?? 0} tiro${s.n_shots === 1 ? "" : "s"}`),
+        el("span", { class: "badge grey" }, s.view === "front" ? "frontal" : "lateral"),
+        s.camera ? el("span", { class: "badge grey" }, s.camera) : null,
+        s.has_overlay ? null : el("span", { class: "badge grey" }, "sin esqueleto"),
+      ),
+    )),
+  ));
+  app.replaceChildren(el("h1", {}, "Sesiones"), list);
+}
+
+async function renderSession(id) {
+  app.replaceChildren(el("p", { class: "muted" }, "Cargando…"));
+  let d;
+  try {
+    d = await getJSON("/api/sessions/" + encodeURIComponent(id));
+  } catch (e) {
+    app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← Sesiones")),
+      el("p", { class: "warn" }, "No se pudo abrir la sesión: " + e.message));
+    return;
+  }
+  const s = d.session || {};
+  document.title = `${s.player || "Sesión"} · ShotLab`;
+  const parts = [
+    el("p", { class: "small" }, el("a", { href: "#/" }, "← Sesiones")),
+    el("h1", {}, s.player || id),
+    el("p", { class: "muted small" },
+      [fmtDate(s.recorded_at), s.video, s.fps ? `${s.fps} fps` : null,
+        s.player_height_cm ? `${s.player_height_cm} cm` : null,
+        d.hand ? `mano ${d.hand.side === "left" ? "izquierda" : "derecha"}` : null]
+        .filter(Boolean).join(" · ")),
+  ];
+
+  let video = null;
+  if (d.video) {
+    video = el("video", { src: d.video, controls: "", playsinline: "", preload: "metadata", muted: "" });
+    parts.push(el("div", { class: "video-wrap" }, video));
+    const speeds = [1, 0.5, 0.25, 0.1].map((r) =>
+      el("button", { type: "button", onclick: () => { video.playbackRate = r; } }, `×${r}`));
+    const step = (dir) => () => {
+      video.pause();
+      const fps = s.fps || 30;
+      video.currentTime = Math.max(0, video.currentTime + dir / fps);
+    };
+    parts.push(el("div", { class: "controls" },
+      el("button", { type: "button", onclick: step(-1), "aria-label": "Frame anterior" }, "◀ frame"),
+      el("button", { type: "button", onclick: step(1), "aria-label": "Frame siguiente" }, "frame ▶"),
+      ...speeds));
+    if (d.video_kind !== "overlay.mp4") {
+      parts.push(el("p", { class: "muted small" }, "Vídeo normalizado (el vídeo con esqueleto aún no se genera)."));
+    }
+  } else {
+    parts.push(el("p", { class: "muted" }, "Sin vídeo en esta sesión."));
+  }
+
+  if (d.warnings && d.warnings.length) {
+    parts.push(el("div", { class: "warn" }, el("strong", {}, "Avisos"),
+      el("ul", {}, d.warnings.map((w) => el("li", {}, w)))));
+  }
+
+  const shots = d.shots || [];
+  parts.push(el("h2", {}, `Métricas por tiro (${shots.length})`));
+  if (!shots.length) {
+    parts.push(el("p", { class: "muted" }, "No se detectaron tiros."));
+  } else {
+    const seek = (t) => () => {
+      if (!video || t === null || t === undefined) return;
+      video.currentTime = Math.max(0, t - 0.3);
+      video.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    };
+    const head = el("tr", {}, el("th", {}, "Métrica"),
+      shots.map((sh) => el("th", { class: sh.confidence < 0.6 ? "lowconf" : null },
+        el("button", { type: "button", onclick: seek(sh.start_t), title: "Ir al tiro en el vídeo" }, `#${sh.index}`))),
+      shots.length > 1 ? [el("th", {}, "Media"), el("th", {}, "DE")] : []);
+    const rows = [];
+    rows.push(el("tr", {}, el("td", {}, "Release (s en vídeo)"),
+      shots.map((sh) => el("td", {}, fmt(sh.release_t, 3))), shots.length > 1 ? [el("td"), el("td")] : []));
+    for (const [key, label, unit, nd] of METRICS) {
+      const vals = shots.map((sh) => (sh.metrics || {})[key]);
+      if (vals.every((v) => v === null || v === undefined)) continue;
+      const [m, sd] = meanSd(vals);
+      rows.push(el("tr", {}, el("td", {}, label + (unit ? ` (${unit.trim()})` : "")),
+        vals.map((v, i) => el("td", { class: shots[i].confidence < 0.6 ? "lowconf" : null }, fmt(v, nd))),
+        shots.length > 1 ? [el("td", { class: "stat" }, fmt(m, nd)), el("td", { class: "stat" }, fmt(sd, nd))] : []));
+    }
+    rows.push(el("tr", {}, el("td", {}, "Confianza"),
+      shots.map((sh) => el("td", { class: sh.confidence < 0.6 ? "lowconf" : null }, fmt(sh.confidence, 2))),
+      shots.length > 1 ? [el("td"), el("td")] : []));
+    parts.push(el("div", { class: "table-wrap" }, el("table", {}, el("thead", {}, head), el("tbody", {}, rows))));
+    parts.push(el("p", { class: "muted small" },
+      "DE = desviación estándar entre tiros (menor = más consistente). Tiros atenuados: confianza baja. Pulsa #n para ir al tiro."));
+    const shotWarnings = shots.filter((sh) => sh.warnings && sh.warnings.length);
+    if (shotWarnings.length) {
+      parts.push(el("div", { class: "warn" }, el("strong", {}, "Avisos por tiro"),
+        el("ul", {}, shotWarnings.map((sh) => el("li", {}, `#${sh.index}: ${sh.warnings.join("; ")}`)))));
+    }
+  }
+
+  if (d.plots && d.plots.length) {
+    parts.push(el("h2", {}, "Gráficas"));
+    parts.push(el("div", { class: "plots" }, d.plots.map((p) =>
+      el("a", { href: p, target: "_blank", rel: "noopener" },
+        el("img", { src: p, loading: "lazy", alt: p.split("/").pop() })))));
+  }
+  app.replaceChildren(...parts);
+}
+
+function route() {
+  const m = location.hash.match(/^#\/s\/(.+)$/);
+  if (m) renderSession(decodeURIComponent(m[1]));
+  else renderList();
+}
+
+window.addEventListener("hashchange", route);
+route();

@@ -10,7 +10,7 @@ Todo el procesado se hace **en este servidor**, en CPU y por lotes. Los vídeos 
 |---|---|---|
 | 1 | Normalización, pose, suavizado, ángulos, tiros, fases y release | **Hecho, pendiente de validar con vídeo real** |
 | 1 | Informe con gráficas, vídeo con esqueleto y SQLite | Pendiente: se hará tras ajustar los umbrales con vídeo real |
-| 1 | Visor web de solo lectura | Ver «Visor web» |
+| 1 | Visor web de solo lectura | Hecho |
 | 2 | Balón y aro, ángulo de salida, anotado o fallado | Diseño preparado (campos en `Shot`) |
 | 3 | Varias cámaras, sincronización por audio y release | Diseño preparado (`camera`, `audio.wav`) |
 | 4 | Web con perfiles, historial y evolución | — |
@@ -121,9 +121,47 @@ rsync -avP ~/Videos/tiros/ usuario@mi-vps:/config/workspace/ShootLab/data/videos
 - **Varios tiros por vídeo**: sin problema. Deja al menos 1,5 s entre tiros (umbral `phases.min_shot_separation_s`).
 - **Futuras grabaciones con dos cámaras**: da una palmada al empezar, delante de las dos. Servirá para la sincronización por audio.
 
-## Visor web
+## Visor web (solo lectura)
 
-Ver la sección dedicada más abajo.
+```bash
+python -m shotlab serve --dir data/out --port 8080
+```
+
+- Muestra la lista de sesiones (jugador, fecha y vídeo). Al abrir una sesión, aparecen el vídeo (`overlay.mp4` o, mientras no exista, `normalized.mp4`), con avance frame a frame y cámara lenta; la tabla de métricas por tiro con media y desviación estándar; y las gráficas PNG, cuando existan. Pulsando `#n` se salta a ese tiro en el vídeo.
+- Pensado para verse en el móvil. No puede escribir ni borrar nada.
+- **Seguridad**:
+  - Por defecto solo escucha en `127.0.0.1`.
+  - Solo sirve una lista cerrada de ficheros de cada sesión (vídeo, JSON y PNG). Valida los nombres y comprueba que la ruta real está dentro de `--dir`, también si hay enlaces simbólicos.
+  - Añade cabeceras CSP, `nosniff` y `noindex`.
+  - Si escucha en otra interfaz (`--host 0.0.0.0`), **se niega a arrancar** sin `SHOTLAB_USER` y `SHOTLAB_PASSWORD`, que activan la autenticación básica. La contraseña debe tener 12 caracteres o más.
+
+### Acceso recomendado: túnel SSH
+
+Desde tu ordenador o el móvil, no hay que abrir ningún puerto:
+
+```bash
+ssh -N -L 8080:localhost:8080 usuario@mi-vps
+# y en el navegador: http://localhost:8080
+```
+
+En el móvil puedes hacer lo mismo con un cliente SSH que permita reenvío de puertos, como Termius o Blink en iOS, o JuiceSSH y Termux en Android.
+
+### Alternativa: HTTPS con proxy inverso
+
+La autenticación básica sin HTTPS envía la contraseña en claro, así que solo tiene sentido detrás de TLS. El visor sigue escuchando en local y el proxy (Caddy, nginx…) publica el HTTPS. Ejemplo con Caddy, que obtiene el certificado solo:
+
+```
+shotlab.midominio.es {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+```bash
+export SHOTLAB_USER=familia SHOTLAB_PASSWORD='una-clave-larga-y-unica'
+python -m shotlab serve --dir data/out --port 8080   # sigue en 127.0.0.1
+```
+
+Con proxy, activa la autenticación igualmente, sea en el visor (variables de entorno) o en el propio proxy (`basic_auth` en Caddy).
 
 ## Datos, privacidad y copias de seguridad
 
