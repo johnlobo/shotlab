@@ -245,22 +245,34 @@ def _r(x: float | None, nd: int = 3) -> float | None:
     return None if x is None or not np.isfinite(x) else round(float(x), nd)
 
 
-def shot_metrics(ang: pd.DataFrame, shot, scale: BodyScale) -> dict:
-    """Métricas de un tiro (preliminares: el informe completo llega en el siguiente hito)."""
+def shot_metrics(ang: pd.DataFrame, shot, scale: BodyScale, ang_release: pd.DataFrame | None = None) -> dict:
+    """Métricas de un tiro (preliminares: el informe completo llega en el siguiente hito).
+
+    `ang_release`: señales a fps completo alrededor del release (si se afinó);
+    se usan para los valores "en el release".
+    """
     tr, tl, ts, te = shot.release.t, shot.load_end.t, shot.start.t, shot.end.t
+
+    def at_rel(col: str) -> float | None:
+        if ang_release is not None:
+            v = _at(ang_release, col, tr)
+            if v is not None:
+                return v
+        return _at(ang, col, tr)
+
     knee_min = _range(ang, "knee", ts, tr, np.min)
     knee_pre = _range(ang, "knee", ts - 0.3, ts + 0.05, np.max)
-    rel_h_torso = _at(ang, "wrist_h_floor", tr)
-    rel_h_rel = _at(ang, "wrist_h_floor_rel", tr)
+    rel_h_torso = at_rel("wrist_h_floor")
+    rel_h_rel = at_rel("wrist_h_floor_rel")
     m = {
         "elbow_at_load_deg": _r(_at(ang, "elbow", tl), 1),
         "elbow_set_point_deg": _r(_range(ang, "elbow", tl, tr, np.min), 1),
-        "elbow_at_release_deg": _r(_at(ang, "elbow", tr), 1),
+        "elbow_at_release_deg": _r(at_rel("elbow"), 1),
         "knee_min_deg": _r(knee_min, 1),
         "knee_flexion_deg": _r(None if knee_min is None or knee_pre is None else knee_pre - knee_min, 1),
         "hip_at_load_deg": _r(_at(ang, "hip", tl), 1),
-        "hip_at_release_deg": _r(_at(ang, "hip", tr), 1),
-        "trunk_lean_at_release_deg": _r(_at(ang, "trunk_lean", tr), 1),
+        "hip_at_release_deg": _r(at_rel("hip"), 1),
+        "trunk_lean_at_release_deg": _r(at_rel("trunk_lean"), 1),
         "release_height_torso": _r(rel_h_torso),
         "release_height_rel_stature": _r(rel_h_rel),
         "release_height_cm": None,
@@ -268,7 +280,7 @@ def shot_metrics(ang: pd.DataFrame, shot, scale: BodyScale) -> dict:
         "rise_duration_s": _r(tr - tl),
         "follow_through_s": _r(te - tr),
         "load_to_release_s": _r(tr - ts),
-        "wrist_peak_speed_torso_s": _r(_at(ang, "wrist_vy", shot.wrist_peak.t), 2),
+        "wrist_peak_speed_torso_s": _r(_range(ang, "wrist_vy", ts, tr + 0.05, np.max), 2),
     }
     if rel_h_torso is not None and scale.cm_per_px:
         m["release_height_cm"] = _r(rel_h_torso * scale.torso_px * scale.cm_per_px, 1)

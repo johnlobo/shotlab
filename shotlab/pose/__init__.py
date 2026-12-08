@@ -94,6 +94,74 @@ def run_pose(
     return out
 
 
+def run_pose_windows(
+    video_path: str | Path,
+    windows: list[list[int]],
+    fps: float,
+    frame_width: int,
+    cfg: PoseConfig,
+    seeds: list[tuple[np.ndarray, float, float] | None],
+    progress: bool = True,
+    backend_factory=None,
+) -> list[pd.DataFrame]:
+    """Pose a fps completo en varias ventanas de frames con una sola lectura del vídeo.
+
+    Cada ventana usa un motor y un seguimiento nuevos (MediaPipe en modo vídeo
+    necesita timestamps continuos), inicializados con `seeds[i]`.
+    """
+    from shotlab.pose.mediapipe_backend import create_backend
+
+    factory = backend_factory or (lambda: create_backend(cfg))
+    wins = [sorted(set(int(i) for i in w)) for w in windows]
+    owner: dict[int, list[int]] = {}
+    for wi, w in enumerate(wins):
+        for idx in w:
+            owner.setdefault(idx, []).append(wi)
+    rows: list[list] = [[] for _ in wins]
+    metas: list[list] = [[] for _ in wins]
+    backends = [None] * len(wins)
+    trackers = [None] * len(wins)
+    remaining = [len(w) for w in wins]
+    total = sum(remaining)
+    done = 0
+    t0 = last = time.time()
+    try:
+        for idx, frame in iter_frames(video_path, owner.keys()):
+            for wi in owner[idx]:
+                if backends[wi] is None:
+                    backends[wi] = factory().__enter__()
+                    trackers[wi] = Tracker(frame_width, cfg.initial_target, cfg.track_max_jump,
+                                           cfg.track_reacquire_s)
+                    if seeds[wi] is not None:
+                        c, sz, _ = seeds[wi]
+                        trackers[wi].seed(c, sz, idx / fps)
+                t = idx / fps
+                people = backends[wi].process(frame, int(round(t * 1000)))
+                chosen = trackers[wi].select(people, t)
+                rows[wi].append(person_to_row(chosen) if chosen is not None else empty_row())
+                metas[wi].append((idx, t, chosen is not None, len(people)))
+                remaining[wi] -= 1
+                done += 1
+                if remaining[wi] == 0:
+                    backends[wi].__exit__(None, None, None)
+                    backends[wi] = None
+            now = time.time()
+            if progress and (now - last > 5 or done == total):
+                print(f"  [release a fps completo] {done}/{total} frames · {done / max(now - t0, 1e-6):.1f} fps",
+                      file=sys.stderr, flush=True)
+                last = now
+    finally:
+        for be in backends:
+            if be is not None:
+                be.__exit__(None, None, None)
+    out = []
+    for wi in range(len(wins)):
+        df = pd.DataFrame(rows[wi], columns=keypoint_columns())
+        m = pd.DataFrame(metas[wi], columns=["frame", "t", "found", "n_people"])
+        out.append(pd.concat([m, df], axis=1))
+    return out
+
+
 def track_seed_at(df: pd.DataFrame, t: float) -> tuple[np.ndarray, float, float] | None:
     """Estado de seguimiento (centro, tamaño, t) del tirador cerca del instante t."""
     found = df[df["found"]]

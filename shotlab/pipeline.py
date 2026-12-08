@@ -1,0 +1,270 @@
+"""Orquestación del análisis de un vídeo (comando `analyze`).
+
+Etapas: normalizar → pose a `pose_fps` → suavizar → mano de tiro y escala →
+ángulos → tiros y fases → release afinado a fps completo → métricas por tiro.
+
+Las etapas futuras (fase 2: balón y aro; render, informe y SQLite) se
+añadirán aquí como pasos adicionales que leen y completan los mismos datos.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import unicodedata
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from shotlab import __version__
+from shotlab.config import Config
+from shotlab.metrics import body_scale, compute_angles, detect_shooting_hand, shot_metrics
+from shotlab.models import Shot
+from shotlab.phases import detect_shots, refine_release
+from shotlab.pose import run_pose, run_pose_windows, track_seed_at
+from shotlab.signals import smooth_keypoints
+from shotlab.video import extract_audio, normalize, probe, subsample_step
+
+
+class AnalysisError(RuntimeError):
+    pass
+
+
+def say(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def slugify(text: str) -> str:
+    t = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    t = re.sub(r"[^A-Za-z0-9]+", "-", t).strip("-").lower()
+    return t or "x"
+
+
+def recording_datetime(creation_time: str | None, path: Path) -> datetime:
+    if creation_time:
+        try:
+            return datetime.fromisoformat(creation_time.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    return datetime.fromtimestamp(path.stat().st_mtime)
+
+
+def make_session_dir(out_root: Path, player: str, when: datetime, video: Path, name: str | None) -> Path:
+    base = name or f"{slugify(player)}_{when:%Y-%m-%d_%H%M%S}_{slugify(video.stem)}"
+    base = slugify(base) if name else base
+    d = out_root / base
+    i = 2
+    while d.exists():
+        d = out_root / f"{base}-{i}"
+        i += 1
+    d.mkdir(parents=True)
+    return d
+
+
+def _write_table(df: pd.DataFrame, path: Path, csv: bool) -> None:
+    df.to_parquet(path.with_suffix(".parquet"), index=False)
+    if csv:
+        df.to_csv(path.with_suffix(".csv"), index=False, float_format="%.4f")
+
+
+def _json_default(o: Any) -> Any:
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.floating,)):
+        return None if not np.isfinite(o) else float(o)
+    if isinstance(o, (np.bool_,)):
+        return bool(o)
+    if isinstance(o, Path):
+        return str(o)
+    raise TypeError(f"no serializable: {type(o)}")
+
+
+def write_json(path: Path, data: Any) -> None:
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False, default=_json_default), encoding="utf-8")
+
+
+def run_analysis(
+    video: Path,
+    player: str,
+    out_root: Path,
+    cfg: Config,
+    camera: str = "cam1",
+    write_csv: bool = False,
+    session_name: str | None = None,
+) -> Path:
+    video = Path(video)
+    src_info = probe(video)
+    when = recording_datetime(src_info.creation_time, video)
+    sdir = make_session_dir(Path(out_root), player, when, video, session_name)
+    warnings: list[str] = []
+    say(f"Sesión: {sdir}")
+
+    # 1. Normalización
+    say("1/6 Normalizando vídeo (FFmpeg)…")
+    norm_path = sdir / "normalized.mp4"
+    vmeta = normalize(video, norm_path, cfg.video, src_info)
+    write_json(sdir / "video_meta.json", vmeta)
+    warnings += vmeta["warnings"]
+    has_audio = vmeta["normalized"]["has_audio"] and extract_audio(norm_path, sdir / "audio.wav", cfg.video.audio_rate)
+    fps = float(vmeta["normalized"]["fps"])
+    n_frames = int(vmeta["normalized"]["nb_frames"] or round(vmeta["normalized"]["duration"] * fps))
+    width = int(vmeta["normalized"]["width"])
+    say(f"    {vmeta['normalized']['width']}x{vmeta['normalized']['height']} · {fps:g} fps · {n_frames} frames"
+        f" · rotación aplicada {src_info.rotation}°{' · HDR→SDR' if vmeta['normalized']['hdr_tonemapped'] else ''}")
+
+    # 2. Pose a pose_fps
+    step = subsample_step(fps, cfg.pose.pose_fps)
+    fs = fps / step
+    say(f"2/6 Pose ({cfg.pose.backend}/{cfg.pose.model}) a {fs:g} fps (1 de cada {step} frames)…")
+    raw = run_pose(norm_path, range(0, n_frames, step), fps, width, cfg.pose, label="pose")
+    _write_table(raw, sdir / "keypoints_raw", write_csv)
+    found = float(raw["found"].mean()) if len(raw) else 0.0
+    if found == 0:
+        raise AnalysisError("No se ha detectado a ninguna persona en el vídeo.")
+    if found < 0.7:
+        warnings.append(f"Solo se detecta al tirador en el {found:.0%} de los frames.")
+
+    # 3. Suavizado
+    say("3/6 Limpieza y suavizado…")
+    smooth, sinfo = smooth_keypoints(raw, fs, cfg.signals)
+    _write_table(smooth, sdir / "keypoints_smooth", write_csv)
+    warnings += sinfo.warnings
+
+    # 4. Mano, escala y ángulos
+    say("4/6 Ángulos…")
+    if cfg.metrics.hand == "auto":
+        hand = detect_shooting_hand(smooth)
+        side = hand.side
+        hand_info = {"side": side, "source": "auto", "confidence": round(hand.confidence, 3),
+                     "method": hand.method, "scores": hand.scores}
+        if hand.confidence < cfg.metrics.hand_min_margin:
+            warnings.append(f"Mano de tiro dudosa (detectada {side}, confianza {hand.confidence:.2f}): "
+                            f"usa --hand left|right si no es correcta.")
+    else:
+        side = cfg.metrics.hand
+        hand_info = {"side": side, "source": "parametro"}
+    try:
+        scale = body_scale(smooth, cfg.metrics)
+    except ValueError as e:
+        raise AnalysisError(str(e)) from e
+    if cfg.metrics.height_cm and not scale.cm_per_px:
+        warnings.append("No se pudo estimar la estatura en píxeles (tobillos o nariz poco visibles): sin valores en cm.")
+    if cfg.metrics.view != "side":
+        warnings.append("Vista frontal: los ángulos de codo y rodilla son proyecciones 2D y no son fiables.")
+    ang = compute_angles(smooth, side, scale, fs, cfg.signals)
+    _write_table(ang, sdir / "angles", write_csv)
+
+    # 5. Tiros y fases
+    say("5/6 Detección de tiros y fases…")
+    shots = detect_shots(ang, fs, cfg.phases, camera=camera)
+    say(f"    {len(shots)} tiro(s) detectado(s)")
+
+    # 6. Release a fps completo
+    release_windows: dict[int, pd.DataFrame] = {}
+    if shots and step > 1 and cfg.pose.refine_release:
+        say(f"6/6 Afinando el release a {fps:g} fps…")
+        release_windows = _refine_releases(norm_path, shots, raw, scale, side, fps, fs, width, n_frames, cfg)
+        if release_windows:
+            allwin = pd.concat([w.assign(shot=i) for i, w in release_windows.items()], ignore_index=True)
+            _write_table(allwin, sdir / "release_windows", write_csv)
+    else:
+        say("6/6 Release: sin afinado (la pose ya está a fps completo)" if step == 1 else "6/6 Release: afinado desactivado")
+
+    for s in shots:
+        s.metrics = shot_metrics(ang, s, scale, release_windows.get(s.index))
+
+    session = {
+        "shotlab_version": __version__,
+        "player": player,
+        "player_height_cm": cfg.metrics.height_cm,
+        "recorded_at": when.isoformat(),
+        "analyzed_at": datetime.now().isoformat(timespec="seconds"),
+        "video": video.name,
+        "camera": camera,
+        "view": cfg.metrics.view,
+        "n_shots": len(shots),
+        "fps": fps,
+        "has_audio": bool(has_audio),
+    }
+    write_json(sdir / "session.json", session)
+    analysis = {
+        "session": session,
+        "hand": hand_info,
+        "body_scale": scale.to_dict(),
+        "pose": {"backend": cfg.pose.backend, "model": cfg.pose.model, "pose_fps": fs, "step": step,
+                 "frames": len(raw), "tracked_frac": round(found, 3)},
+        "smoothing": sinfo.to_dict(),
+        "units": {
+            "angulos": "grados (180 = articulación extendida)",
+            "alturas_torso": "múltiplos de la longitud del torso (hombros-caderas)",
+            "alturas_rel": "fracción de la estatura estimada",
+            "tiempos": "segundos",
+        },
+        "warnings": warnings,
+        "shots": [s.to_dict() for s in shots],
+        "config": cfg.to_dict(),
+    }
+    write_json(sdir / "analysis.json", analysis)
+    print_summary(shots, warnings, fps)
+    return sdir
+
+
+def _refine_releases(norm_path, shots: list[Shot], raw, scale, side, fps, fs, width, n_frames, cfg: Config):
+    before = int(round(cfg.pose.refine_before_s * fps))
+    after = int(round(cfg.pose.refine_after_s * fps))
+    windows, seeds = [], []
+    for s in shots:
+        a = max(0, s.release.frame - before)
+        b = min(n_frames - 1, s.release.frame + after)
+        windows.append(list(range(a, b + 1)))
+        seeds.append(track_seed_at(raw, a / fps))
+    dfs = run_pose_windows(norm_path, windows, fps, width, cfg.pose, seeds)
+    out: dict[int, pd.DataFrame] = {}
+    coarse_tol = 1.5 / fs
+    for s, wdf in zip(shots, dfs):
+        if len(wdf) < 10 or wdf["found"].mean() < 0.5:
+            s.warnings.append("no se pudo afinar el release a fps completo (tirador no detectado en la ventana)")
+            continue
+        sm, _ = smooth_keypoints(wdf, fps, cfg.signals)
+        wang = compute_angles(sm, side, scale, fps, cfg.signals)
+        res = refine_release(wang, s.release.t, fps, cfg.phases)
+        if res is None:
+            s.warnings.append("no se pudo afinar el release a fps completo")
+            continue
+        ev, method = res
+        if abs(ev.t - s.release.t) > coarse_tol:
+            s.warnings.append(
+                f"el release afinado difiere {1000 * (ev.t - s.release.t):+.0f} ms del estimado a {fs:g} fps"
+            )
+        ev.method = f"{method}@{fps:g}fps"
+        s.release = ev
+        s.release_refined = True
+        out[s.index] = wang
+    return out
+
+
+def print_summary(shots: list[Shot], warnings: list[str], fps: float) -> None:
+    if warnings:
+        say("\nAvisos:")
+        for w in warnings:
+            say(f"  - {w}")
+    if not shots:
+        say("\nNo se ha detectado ningún tiro. Revisa el encuadre o baja phases.min_wrist_speed con --set.")
+        return
+    say("\nTiro  release(s)  codo carga  codo set  codo release  flex. rodilla  altura rel.  subida(s)  conf")
+    for s in shots:
+        m = s.metrics
+
+        def f(k: str, nd: int = 0) -> str:
+            v = m.get(k)
+            return "—" if v is None else f"{v:.{nd}f}"
+
+        say(f"{s.index:>4}  {s.release.t:>10.3f}  {f('elbow_at_load_deg'):>10}  {f('elbow_set_point_deg'):>8}"
+            f"  {f('elbow_at_release_deg'):>12}  {f('knee_flexion_deg'):>13}  {f('release_height_rel_stature', 2):>11}"
+            f"  {f('rise_duration_s', 3):>9}  {s.confidence:.2f}")
+        for w in s.warnings:
+            say(f"        ⚠ {w}")
