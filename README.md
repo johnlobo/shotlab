@@ -129,7 +129,7 @@ rsync -avP ~/Videos/tiros/ usuario@mi-vps:/config/workspace/ShootLab/data/videos
 ## Visor web (solo lectura)
 
 ```bash
-python -m shotlab serve --dir data/out --port 8080
+python -m shotlab serve --dir data/out --port 8090
 ```
 
 - Muestra la lista de sesiones (jugador, fecha y vídeo). Al abrir una sesión, aparecen el vídeo (`overlay.mp4` o, mientras no exista, `normalized.mp4`), con avance frame a frame y cámara lenta; la tabla de métricas por tiro con media y desviación estándar; y las gráficas PNG, cuando existan. Pulsando `#n` se salta a ese tiro en el vídeo.
@@ -145,8 +145,8 @@ python -m shotlab serve --dir data/out --port 8080
 Desde tu ordenador o el móvil, no hay que abrir ningún puerto:
 
 ```bash
-ssh -N -L 8080:localhost:8080 usuario@mi-vps
-# y en el navegador: http://localhost:8080
+ssh -N -L 8090:localhost:8090 usuario@mi-vps
+# y en el navegador: http://localhost:8090
 ```
 
 En el móvil puedes hacer lo mismo con un cliente SSH que permita reenvío de puertos, como Termius o Blink en iOS, o JuiceSSH y Termux en Android.
@@ -157,13 +157,13 @@ La autenticación básica sin HTTPS envía la contraseña en claro, así que sol
 
 ```
 shotlab.midominio.es {
-    reverse_proxy 127.0.0.1:8080
+    reverse_proxy 127.0.0.1:8090
 }
 ```
 
 ```bash
 export SHOTLAB_USER=familia SHOTLAB_PASSWORD='una-clave-larga-y-unica'
-python -m shotlab serve --dir data/out --port 8080   # sigue en 127.0.0.1
+python -m shotlab serve --dir data/out --port 8090   # sigue en 127.0.0.1
 ```
 
 Con proxy, activa la autenticación igualmente, sea en el visor (variables de entorno) o en el propio proxy (`basic_auth` en Caddy).

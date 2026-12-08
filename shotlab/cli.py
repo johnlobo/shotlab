@@ -102,7 +102,7 @@ def show_config(
 def serve(
     dir: Path = typer.Option(Path("data/out"), "--dir", help="Carpeta de resultados a mostrar."),
     host: str = typer.Option("127.0.0.1", help="Interfaz de escucha. Por defecto solo local."),
-    port: int = typer.Option(8080, help="Puerto."),
+    port: int = typer.Option(8090, help="Puerto (8080 suele estar ocupado en este VPS)."),
 ) -> None:
     """Visor web de solo lectura de los resultados."""
     from shotlab.web.server import run_server
