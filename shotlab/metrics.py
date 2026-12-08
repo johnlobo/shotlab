@@ -150,6 +150,10 @@ class BodyScale:
     stature_px: float | None
     facing: int
     cm_per_px: float | None = None
+    segment_ref: dict[str, float] = field(default_factory=dict)
+    """Longitud de referencia de cada segmento, relativa al torso (percentil alto del clip)."""
+    min_plane_ratio: float = 0.0
+    """cos(max_out_of_plane_deg): por debajo, el segmento está en escorzo."""
 
     def to_dict(self) -> dict:
         return {
@@ -157,14 +161,91 @@ class BodyScale:
             "stature_px": self.stature_px,
             "facing": "derecha" if self.facing > 0 else "izquierda",
             "cm_per_px": self.cm_per_px,
+            "segment_ref_torso": {k: round(v, 3) for k, v in self.segment_ref.items()},
+            "min_plane_ratio": round(self.min_plane_ratio, 3),
         }
+
+
+SEGMENTS = {
+    f"{part}_{s}": (f"{s}_{a}", f"{s}_{b}")
+    for s in SIDES
+    for part, (a, b) in {
+        "upper_arm": ("shoulder", "elbow"),
+        "forearm": ("elbow", "wrist"),
+        "thigh": ("hip", "knee"),
+        "shank": ("knee", "ankle"),
+    }.items()
+}
+
+
+def torso_per_frame(df: pd.DataFrame) -> np.ndarray:
+    sh = _mid(df, "left_shoulder", "right_shoulder")
+    hp = _mid(df, "left_hip", "right_hip")
+    return np.linalg.norm(sh - hp, axis=1)
+
+
+def segment_ratio(df: pd.DataFrame, seg: str) -> np.ndarray:
+    """Longitud proyectada del segmento / longitud del torso en el mismo frame.
+
+    Al dividir por el torso del mismo frame, el valor no depende de la distancia a
+    la cámara ni del zoom (vídeos grabados en mano).
+    """
+    a, b = SEGMENTS[seg]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.linalg.norm(_pt(df, a) - _pt(df, b), axis=1) / torso_per_frame(df)
 
 
 def body_scale(df: pd.DataFrame, cfg: MetricsConfig) -> BodyScale:
     torso = torso_length_px(df)
     stat = stature_px(df, cfg)
     cm = cfg.height_cm / stat if (cfg.height_cm and stat) else None
-    return BodyScale(torso_px=torso, stature_px=stat, facing=facing_direction(df), cm_per_px=cm)
+    refs = {}
+    for seg in SEGMENTS:
+        r = segment_ratio(df, seg)
+        r = r[np.isfinite(r)]
+        if r.size >= 10:
+            refs[seg] = float(np.percentile(r, cfg.segment_ref_percentile))
+    return BodyScale(
+        torso_px=torso, stature_px=stat, facing=facing_direction(df), cm_per_px=cm,
+        segment_ref=refs, min_plane_ratio=float(np.cos(np.radians(cfg.max_out_of_plane_deg))),
+    )
+
+
+def in_plane(df: pd.DataFrame, scale: BodyScale, *segments: str) -> np.ndarray:
+    """True en los frames en que todos los segmentos están cerca del plano de la imagen."""
+    ok = np.ones(len(df), dtype=bool)
+    for seg in segments:
+        ref = scale.segment_ref.get(seg)
+        if not ref:
+            return np.zeros(len(df), dtype=bool)
+        r = segment_ratio(df, seg) / ref
+        ok &= np.isfinite(r) & (r >= scale.min_plane_ratio)
+    return ok
+
+
+def estimate_view(df: pd.DataFrame, cfg: MetricsConfig, mask: np.ndarray | None = None) -> dict:
+    """Estima la vista de la cámara a partir de la anchura de hombros relativa al torso.
+
+    De frente, hombros/torso ≈ `shoulder_torso_frontal`; de lado, cerca de 0. El giro
+    estimado del jugador respecto a la cámara es arccos(ratio / referencia).
+    """
+    sw = np.linalg.norm(_pt(df, "left_shoulder") - _pt(df, "right_shoulder"), axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = sw / torso_per_frame(df)
+    if mask is not None:
+        r = r[mask]
+    r = r[np.isfinite(r)]
+    if r.size == 0:
+        return {"view": None, "yaw_deg": None, "shoulder_torso": None}
+    ratio = float(np.median(r))
+    yaw = float(np.degrees(np.arccos(min(1.0, ratio / cfg.shoulder_torso_frontal))))
+    if yaw >= cfg.side_min_yaw_deg:
+        view = "side"
+    elif yaw <= cfg.front_max_yaw_deg:
+        view = "front"
+    else:
+        view = "diagonal"
+    return {"view": view, "yaw_deg": round(yaw, 1), "shoulder_torso": round(ratio, 3)}
 
 
 def compute_angles(
@@ -192,6 +273,11 @@ def compute_angles(
         out["knee"] = np.nanmean(out[["knee_left", "knee_right"]].to_numpy(), axis=1)
         out["hip"] = np.nanmean(out[["hip_left", "hip_right"]].to_numpy(), axis=1)
     out["elbow"] = out[f"elbow_{side}"]
+    # Fiabilidad 2D (escorzo): el ángulo solo vale si sus segmentos están cerca del plano de la imagen
+    out["elbow_ok"] = in_plane(df, scale, f"upper_arm_{side}", f"forearm_{side}")
+    knee_ok_sides = [in_plane(df, scale, f"thigh_{s}", f"shank_{s}") for s in SIDES]
+    out["knee_ok"] = knee_ok_sides[0] | knee_ok_sides[1]
+    out["hip_ok"] = in_plane(df, scale, "thigh_left") | in_plane(df, scale, "thigh_right")
 
     mid_sh = _mid(df, "left_shoulder", "right_shoulder")
     mid_hp = _mid(df, "left_hip", "right_hip")
@@ -245,13 +331,40 @@ def _r(x: float | None, nd: int = 3) -> float | None:
     return None if x is None or not np.isfinite(x) else round(float(x), nd)
 
 
-def shot_metrics(ang: pd.DataFrame, shot, scale: BodyScale, ang_release: pd.DataFrame | None = None) -> dict:
+def _ok_at(ang: pd.DataFrame, col: str, t: float) -> bool:
+    if col not in ang:
+        return True
+    i = int(np.argmin(np.abs(ang["t"].to_numpy(float) - t)))
+    return bool(ang[col].iat[i])
+
+
+def _range_ok(ang: pd.DataFrame, col: str, ok_col: str, t0: float, t1: float, fn,
+              min_frac: float) -> tuple[float | None, bool]:
+    """Agregado de `col` en [t0, t1] usando solo frames fiables. Devuelve (valor, fiable)."""
+    m = ((ang["t"] >= t0) & (ang["t"] <= t1)).to_numpy()
+    v = ang[col].to_numpy(float)[m]
+    ok = ang[ok_col].to_numpy(bool)[m] if ok_col in ang else np.ones(m.sum(), bool)
+    good = np.isfinite(v) & ok
+    if v.size == 0 or good.sum() == 0 or good.mean() < min_frac:
+        return None, False
+    return float(fn(v[good])), True
+
+
+def shot_metrics(ang: pd.DataFrame, shot, scale: BodyScale, ang_release: pd.DataFrame | None = None,
+                 min_reliable_frac: float = 0.5) -> dict:
     """Métricas de un tiro (preliminares: el informe completo llega en el siguiente hito).
 
     `ang_release`: señales a fps completo alrededor del release (si se afinó);
-    se usan para los valores "en el release".
+    se usan para los valores "en el release". Los ángulos en escorzo (segmentos
+    muy fuera del plano de la imagen) se dejan en None y se añade un aviso al tiro.
     """
     tr, tl, ts, te = shot.release.t, shot.load_end.t, shot.start.t, shot.end.t
+    unreliable: list[str] = []
+
+    def src_rel() -> pd.DataFrame:
+        if ang_release is not None and _at(ang_release, "elbow", tr) is not None:
+            return ang_release
+        return ang
 
     def at_rel(col: str) -> float | None:
         if ang_release is not None:
@@ -260,18 +373,37 @@ def shot_metrics(ang: pd.DataFrame, shot, scale: BodyScale, ang_release: pd.Data
                 return v
         return _at(ang, col, tr)
 
-    knee_min = _range(ang, "knee", ts, tr, np.min)
-    knee_pre = _range(ang, "knee", ts - 0.3, ts + 0.05, np.max)
+    def checked(value: float | None, a: pd.DataFrame, ok_col: str, t: float, label: str) -> float | None:
+        if value is None:
+            return None
+        if not _ok_at(a, ok_col, t):
+            unreliable.append(label)
+            return None
+        return value
+
+    elbow_load = checked(_at(ang, "elbow", tl), ang, "elbow_ok", tl, "codo en carga")
+    elbow_set, ok = _range_ok(ang, "elbow", "elbow_ok", tl, tr, np.min, min_reliable_frac)
+    if not ok and _range(ang, "elbow", tl, tr, np.min) is not None:
+        unreliable.append("codo en set point")
+    elbow_rel = checked(at_rel("elbow"), src_rel(), "elbow_ok", tr, "codo en release")
+    knee_min, ok_min = _range_ok(ang, "knee", "knee_ok", ts, tr, np.min, min_reliable_frac)
+    knee_pre, ok_pre = _range_ok(ang, "knee", "knee_ok", ts - 0.3, ts + 0.05, np.max, min_reliable_frac)
+    if not (ok_min and ok_pre) and _range(ang, "knee", ts, tr, np.min) is not None:
+        unreliable.append("rodilla")
+        knee_min = knee_pre = None
+    hip_load = checked(_at(ang, "hip", tl), ang, "hip_ok", tl, "cadera en carga")
+    hip_rel = checked(at_rel("hip"), src_rel(), "hip_ok", tr, "cadera en release")
+
     rel_h_torso = at_rel("wrist_h_floor")
     rel_h_rel = at_rel("wrist_h_floor_rel")
     m = {
-        "elbow_at_load_deg": _r(_at(ang, "elbow", tl), 1),
-        "elbow_set_point_deg": _r(_range(ang, "elbow", tl, tr, np.min), 1),
-        "elbow_at_release_deg": _r(at_rel("elbow"), 1),
+        "elbow_at_load_deg": _r(elbow_load, 1),
+        "elbow_set_point_deg": _r(elbow_set, 1),
+        "elbow_at_release_deg": _r(elbow_rel, 1),
         "knee_min_deg": _r(knee_min, 1),
         "knee_flexion_deg": _r(None if knee_min is None or knee_pre is None else knee_pre - knee_min, 1),
-        "hip_at_load_deg": _r(_at(ang, "hip", tl), 1),
-        "hip_at_release_deg": _r(at_rel("hip"), 1),
+        "hip_at_load_deg": _r(hip_load, 1),
+        "hip_at_release_deg": _r(hip_rel, 1),
         "trunk_lean_at_release_deg": _r(at_rel("trunk_lean"), 1),
         "release_height_torso": _r(rel_h_torso),
         "release_height_rel_stature": _r(rel_h_rel),
@@ -284,4 +416,8 @@ def shot_metrics(ang: pd.DataFrame, shot, scale: BodyScale, ang_release: pd.Data
     }
     if rel_h_torso is not None and scale.cm_per_px:
         m["release_height_cm"] = _r(rel_h_torso * scale.torso_px * scale.cm_per_px, 1)
+    if unreliable:
+        msg = "ángulo en escorzo (no fiable en 2D, se omite): " + ", ".join(unreliable)
+        if msg not in shot.warnings:
+            shot.warnings.append(msg)
     return m

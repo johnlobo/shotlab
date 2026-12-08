@@ -61,7 +61,9 @@ def synthetic_shots(
     knee_min: float = 115.0,
     elbow_set: float = 60.0,
     elbow_release: float = 172.0,
+    shoulder_half_width: float = 0.08,
 ) -> tuple[pd.DataFrame, list[ShotTruth]]:
+    """`shoulder_half_width` (en torsos): 0.08 ≈ vista lateral; 0.4 ≈ vista frontal."""
     duration = duration or (max(release_times) + 1.5)
     n = int(round(duration * fps))
     t = np.arange(n) / fps
@@ -90,7 +92,8 @@ def synthetic_shots(
     pts = {k: np.zeros((n, 2)) for k in KEYPOINTS}
     a_s = np.radians((180 - knee) / 2)  # inclinación de espinilla/muslo
     lean = np.radians(10.0)
-    for side, dx in (("left", -0.08 * T), ("right", 0.08 * T)):
+    hw = shoulder_half_width * T
+    for side, dx in (("left", -hw), ("right", hw)):
         # Profundidad simulada: un lado ligeramente desplazado
         ankle = np.stack([np.full(n, x0 + dx), floor - lift], axis=1)
         kn = ankle + np.stack([f * L * np.sin(a_s), -L * np.cos(a_s)], axis=1)

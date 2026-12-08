@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -34,6 +37,29 @@ _MP_INDEX = {
 _SEL = np.array([_MP_INDEX[k] for k in KEYPOINTS])
 
 
+@contextlib.contextmanager
+def _quiet_native_stderr():
+    """Silencia los logs nativos (C++/LiteRT) de MediaPipe al crear y cerrar el modelo.
+
+    Escriben directamente en el descriptor 2 y no se pueden filtrar con logging.
+    Con SHOTLAB_DEBUG=1 no se silencia nada.
+    """
+    if os.environ.get("SHOTLAB_DEBUG"):
+        yield
+        return
+    sys.stderr.flush()
+    saved = os.dup(2)
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, 2)
+        yield
+    finally:
+        sys.stderr.flush()
+        os.dup2(saved, 2)
+        os.close(saved)
+        os.close(devnull)
+
+
 def ensure_model(cfg: PoseConfig) -> Path:
     """Devuelve la ruta del modelo, descargándolo la primera vez (solo se descarga el modelo público)."""
     if cfg.model not in ("lite", "full", "heavy"):
@@ -57,6 +83,7 @@ class MediaPipeBackend:
         self._landmarker = None
 
     def __enter__(self) -> "MediaPipeBackend":
+        import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions, vision
 
         opts = vision.PoseLandmarkerOptions(
@@ -67,12 +94,17 @@ class MediaPipeBackend:
             min_pose_presence_confidence=self.cfg.min_presence_confidence,
             min_tracking_confidence=self.cfg.min_tracking_confidence,
         )
-        self._landmarker = vision.PoseLandmarker.create_from_options(opts)
+        with _quiet_native_stderr():
+            self._landmarker = vision.PoseLandmarker.create_from_options(opts)
+            # el primer frame también emite avisos nativos
+            self._landmarker.detect_for_video(
+                mp.Image(image_format=mp.ImageFormat.SRGB, data=np.zeros((64, 64, 3), np.uint8)), -1)
         return self
 
     def __exit__(self, *exc: object) -> None:
         if self._landmarker is not None:
-            self._landmarker.close()
+            with _quiet_native_stderr():
+                self._landmarker.close()
             self._landmarker = None
 
     def process(self, frame_bgr: np.ndarray, timestamp_ms: int) -> list[PersonPose]:

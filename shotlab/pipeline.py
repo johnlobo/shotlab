@@ -22,7 +22,7 @@ import pandas as pd
 
 from shotlab import __version__
 from shotlab.config import Config
-from shotlab.metrics import body_scale, compute_angles, detect_shooting_hand, shot_metrics
+from shotlab.metrics import body_scale, compute_angles, detect_shooting_hand, estimate_view, shot_metrics
 from shotlab.models import Shot
 from shotlab.phases import detect_shots, refine_release
 from shotlab.pose import run_pose, run_pose_windows, track_seed_at
@@ -174,8 +174,24 @@ def run_analysis(
     else:
         say("6/6 Release: sin afinado (la pose ya está a fps completo)" if step == 1 else "6/6 Release: afinado desactivado")
 
+    # Vista estimada (por tiro y global) frente a la declarada con --view
+    t = ang["t"].to_numpy()
+    shot_mask = np.zeros(len(ang), dtype=bool)
     for s in shots:
-        s.metrics = shot_metrics(ang, s, scale, release_windows.get(s.index))
+        m = (t >= s.start.t) & (t <= s.end.t)
+        shot_mask |= m
+        s.view_estimate = estimate_view(smooth, cfg.metrics, m)
+    view_est = estimate_view(smooth, cfg.metrics, shot_mask if shot_mask.any() else None)
+    if view_est["view"] and view_est["view"] != cfg.metrics.view:
+        names = {"side": "lateral", "diagonal": "diagonal", "front": "frontal"}
+        warnings.append(
+            f"La vista parece {names[view_est['view']]} (jugador girado ~{view_est['yaw_deg']:.0f}° respecto a "
+            f"la cámara; lateral = 90°), no {names.get(cfg.metrics.view, cfg.metrics.view)}. Los ángulos de codo y "
+            f"rodilla en 2D tienen error por escorzo; los que no son fiables se omiten."
+        )
+
+    for s in shots:
+        s.metrics = shot_metrics(ang, s, scale, release_windows.get(s.index), cfg.metrics.min_reliable_frac)
 
     session = {
         "shotlab_version": __version__,
@@ -186,6 +202,7 @@ def run_analysis(
         "video": video.name,
         "camera": camera,
         "view": cfg.metrics.view,
+        "view_estimated": view_est["view"],
         "n_shots": len(shots),
         "fps": fps,
         "has_audio": bool(has_audio),
@@ -195,6 +212,7 @@ def run_analysis(
         "session": session,
         "hand": hand_info,
         "body_scale": scale.to_dict(),
+        "view_estimate": view_est,
         "pose": {"backend": cfg.pose.backend, "model": cfg.pose.model, "pose_fps": fs, "step": step,
                  "frames": len(raw), "tracked_frac": round(found, 3)},
         "smoothing": sinfo.to_dict(),

@@ -92,6 +92,20 @@ class MetricsConfig:
     """Fracción de la estatura que hay entre nariz y tobillo (aprox. antropométrica) para pasar a cm."""
     hand_min_margin: float = 0.15
     """Margen mínimo entre lados para dar la detección de mano como fiable."""
+    max_out_of_plane_deg: float = 45.0
+    """Un ángulo articular solo se da como fiable si sus dos segmentos están a menos de este
+    ángulo del plano de la imagen (escorzo). Se mide comparando la longitud proyectada de cada
+    segmento (relativa al torso del mismo frame) con su longitud de referencia en el clip."""
+    segment_ref_percentile: float = 90.0
+    """Percentil de la longitud relativa de cada segmento en el clip que se toma como longitud real."""
+    min_reliable_frac: float = 0.5
+    """Fracción mínima de frames fiables en un intervalo para dar una métrica de ese intervalo."""
+    shoulder_torso_frontal: float = 0.8
+    """Anchura de hombros / longitud de torso vista de frente (referencia para estimar la vista)."""
+    side_min_yaw_deg: float = 60.0
+    """Giro mínimo respecto a la cámara para considerar la vista lateral."""
+    front_max_yaw_deg: float = 30.0
+    """Giro máximo respecto a la cámara para considerar la vista frontal (entre ambos: diagonal)."""
 
 
 @dataclass

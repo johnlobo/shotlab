@@ -38,6 +38,8 @@ class Shot:
     warnings: list[str] = field(default_factory=list)
     release_refined: bool = False
     metrics: dict[str, Any] = field(default_factory=dict)
+    view_estimate: dict[str, Any] = field(default_factory=dict)
+    """Vista estimada durante el tiro (side/diagonal/front) y giro del jugador respecto a la cámara."""
     # --- Fase 2 (balón y aro) ---
     launch_angle_deg: float | None = None
     made: bool | None = None

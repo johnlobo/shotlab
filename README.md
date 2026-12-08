@@ -91,6 +91,11 @@ Cada análisis crea su propia carpeta: `data/out/<jugador>_<fecha-grabación>_<v
 
 Cada tiro lleva una `confidence` entre 0 y 1 y una lista de `warnings`, por ejemplo por oclusiones o porque se ha tenido que usar un método alternativo.
 
+### Fiabilidad 2D: vista y escorzo
+
+- **Vista estimada**: se calcula a partir de la anchura de hombros relativa al torso. De frente es ≈0,8; de lado, cercana a 0. Con eso se estima cuánto está girado el jugador respecto a la cámara (90° = lateral) y se avisa si no coincide con `--view`. Se guarda en `analysis.json` (`view_estimate`) para la sesión y para cada tiro.
+- **Escorzo**: un ángulo de codo, rodilla o cadera solo se da si sus segmentos están a menos de 45° del plano de la imagen (`metrics.max_out_of_plane_deg`). Para comprobarlo, se compara la longitud proyectada de cada segmento con su longitud de referencia en el clip, ambas relativas al torso del mismo frame. Así no influyen ni el zoom ni la distancia. Si el segmento sale demasiado corto, la métrica queda en `null` y el tiro lleva un aviso. Es preferible no dar un dato a dar un 19° que no es real.
+
 ## Copiar vídeos al servidor
 
 Copia los vídeos a `data/videos/`. La carpeta `data/` está en `.gitignore`.

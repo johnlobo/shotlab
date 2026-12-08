@@ -74,3 +74,41 @@ def test_height_cm_scale():
     sc = body_scale(sm, cfg.metrics)
     assert sc.cm_per_px is not None and sc.stature_px is not None
     assert sc.stature_px * sc.cm_per_px == pytest.approx(150)
+
+
+@pytest.mark.parametrize("half_width,view", [(0.08, "side"), (0.25, "diagonal"), (0.38, "front")])
+def test_view_estimate(half_width, view):
+    from shotlab.metrics import estimate_view
+
+    df, _ = synthetic_shots(fps=60, shoulder_half_width=half_width)
+    sm, _ = smooth_keypoints(df, 60, Config().signals)
+    assert estimate_view(sm, Config().metrics)["view"] == view
+
+
+def test_foreshortened_elbow_is_omitted_but_release_kept():
+    from shotlab.phases import detect_shots
+    from shotlab.metrics import shot_metrics
+
+    cfg = Config()
+    fps = 60
+    df, truth = synthetic_shots(fps=fps)
+    # Antebrazo apuntando a la cámara durante la carga del primer tiro: su proyección se acorta al 35 %
+    tr = truth[0].release_t
+    m = (df["t"] >= tr - 0.45) & (df["t"] <= tr - 0.15)
+    for ax in ("x", "y"):
+        e, w = df.loc[m, f"right_elbow_{ax}"], df.loc[m, f"right_wrist_{ax}"]
+        df.loc[m, f"right_wrist_{ax}"] = e + 0.35 * (w - e)
+    sm, _ = smooth_keypoints(df, fps, cfg.signals)
+    sc = body_scale(sm, cfg.metrics)
+    ang = compute_angles(sm, "right", sc, fps, cfg.signals)
+    assert not ang.loc[m.to_numpy(), "elbow_ok"].any()
+    shots = detect_shots(ang, fps, cfg.phases)
+    assert len(shots) == 3
+    met = shot_metrics(ang, shots[0], sc)
+    assert met["elbow_at_load_deg"] is None and met["elbow_set_point_deg"] is None
+    assert met["elbow_at_release_deg"] == pytest.approx(172, abs=3)
+    assert any("escorzo" in w for w in shots[0].warnings)
+    # Los demás tiros no se ven afectados
+    met2 = shot_metrics(ang, shots[1], sc)
+    assert met2["elbow_set_point_deg"] == pytest.approx(60, abs=4)
+    assert not shots[1].warnings
