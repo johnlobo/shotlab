@@ -1,5 +1,155 @@
 # ShotLab
 
-Análisis de la mecánica de tiro en baloncesto a partir de vídeo. Uso personal y familiar.
+Analiza la mecánica de tiro en baloncesto a partir de vídeos grabados con el móvil. Es de uso personal y familiar.
 
-(README completo en construcción.)
+Todo el procesado se hace **en este servidor**, en CPU y por lotes. Los vídeos no se suben a ningún servicio externo.
+
+## Estado
+
+| Fase | Contenido | Estado |
+|---|---|---|
+| 1 | Normalización, pose, suavizado, ángulos, tiros, fases y release | **Hecho, pendiente de validar con vídeo real** |
+| 1 | Informe con gráficas, vídeo con esqueleto y SQLite | Pendiente: se hará tras ajustar los umbrales con vídeo real |
+| 1 | Visor web de solo lectura | Ver «Visor web» |
+| 2 | Balón y aro, ángulo de salida, anotado o fallado | Diseño preparado (campos en `Shot`) |
+| 3 | Varias cámaras, sincronización por audio y release | Diseño preparado (`camera`, `audio.wav`) |
+| 4 | Web con perfiles, historial y evolución | — |
+
+## Instalación
+
+Necesitas Python 3.11 o superior y FFmpeg.
+
+```bash
+cd /config/workspace/ShootLab
+python3 -m venv .venv
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/python -m pytest          # tests (datos sintéticos)
+```
+
+La primera vez que se analiza un vídeo se descarga el modelo de pose de MediaPipe en `models/`. Es un fichero público de unos 30 MB y en esa descarga no se envía ningún dato tuyo.
+
+## Uso
+
+```bash
+source .venv/bin/activate
+python -m shotlab analyze data/videos/IMG_1234.MOV --player Ana --out data/out
+```
+
+### Opciones principales
+
+| Opción | Por defecto | Qué hace |
+|---|---|---|
+| `--hand auto\|left\|right` | `auto` | Mano de tiro. Si la detección automática sale dudosa, el análisis lo avisa. |
+| `--view side\|front` | `side` | Vista de la cámara. Los ángulos 2D solo son fiables en vista lateral. |
+| `--height-cm 152` | — | Estatura del jugador **el día de la grabación**. Se guarda con la sesión y añade la altura del release en cm (aproximada). |
+| `--pose-fps 60` | 60 | Fps a los que se calcula la pose en todo el vídeo. Después, el release de cada tiro se recalcula a fps completo (120 o 240). |
+| `--camera cam1` | `cam1` | Identificador de la cámara (para varias cámaras en la fase 3). |
+| `--csv` | no | Guarda los datos también en CSV, además de Parquet. |
+| `--set seccion.campo=valor` | — | Cambia cualquier umbral. Se puede repetir. |
+| `--config umbrales.toml` | — | Fichero con umbrales. Puedes generar una plantilla con `python -m shotlab config > umbrales.toml`. |
+
+Todos los umbrales están documentados en [`shotlab/config.py`](shotlab/config.py). Ejemplos:
+
+```bash
+# Más sensible para tiros suaves (niños, tiros cortos)
+python -m shotlab analyze tiro.mov -p Pablo --set phases.min_wrist_speed=2.0
+# Hay otra persona más cerca de la cámara: seguir a la de la izquierda
+python -m shotlab analyze tiro.mov -p Pablo --set pose.initial_target=left
+# Ver la configuración efectiva
+python -m shotlab config --set signals.min_confidence=0.4
+```
+
+### Salida
+
+Cada análisis crea su propia carpeta: `data/out/<jugador>_<fecha-grabación>_<vídeo>/`.
+
+| Fichero | Contenido |
+|---|---|
+| `normalized.mp4` | Vídeo con fps constante, rotación aplicada, SDR y en H.264 |
+| `audio.wav` | Audio mono, para sincronizar cámaras en la fase 3 |
+| `video_meta.json` | Datos del original (fps, rotación, HDR…) y de la conversión |
+| `keypoints_raw.parquet` | Keypoints por frame en píxeles, con su confianza |
+| `keypoints_smooth.parquet` | Keypoints filtrados; `<kp>_ok` indica si hay dato real o interpolado |
+| `angles.parquet` | Codo, rodilla, cadera, tronco, altura de la muñeca y velocidades |
+| `release_windows.parquet` | Señales a fps completo alrededor de cada release |
+| `session.json` | Jugador, estatura en esa fecha, fecha, cámara, vista y nº de tiros |
+| `analysis.json` | Tiros con sus fases, release, métricas, confianza y avisos, más la configuración usada |
+
+### Unidades
+
+- **Ángulos**: grados, ángulo interno de la articulación (180° = extendida).
+- **Alturas**: en *torsos*, es decir, múltiplos de la distancia hombros-caderas del propio jugador. También en fracción de su estatura estimada (`release_height_rel_stature`). Ambas se pueden comparar entre sesiones aunque los niños crezcan o la cámara esté a otra distancia.
+- **Tiempos**: segundos. Las frecuencias de filtro y los umbrales de tiempo están en Hz y segundos, nunca en frames.
+
+### Cómo se detecta el tiro
+
+1. Se buscan **picos de velocidad vertical de la muñeca de tiro** en los que, además, la muñeca supera el hombro.
+2. **Release**: el final de la extensión del codo, es decir, cuando su velocidad angular cae al 10 % del pico. Se calcula con precisión menor que un frame y después se afina a fps completo. Si el codo está ocluido, se estima por el final de la subida de la muñeca y se añade un aviso.
+3. **Carga**: desde que empieza a flexionarse la rodilla hasta la máxima flexión.
+4. **Subida**: desde la máxima flexión hasta el release.
+5. **Follow-through**: desde el release hasta que la muñeca baja del hombro.
+
+Cada tiro lleva una `confidence` entre 0 y 1 y una lista de `warnings`, por ejemplo por oclusiones o porque se ha tenido que usar un método alternativo.
+
+## Copiar vídeos al servidor
+
+Copia los vídeos a `data/videos/`. La carpeta `data/` está en `.gitignore`.
+
+**Desde un ordenador**, con `scp` o `rsync`:
+
+```bash
+scp IMG_1234.MOV usuario@mi-vps:/config/workspace/ShootLab/data/videos/
+rsync -avP ~/Videos/tiros/ usuario@mi-vps:/config/workspace/ShootLab/data/videos/
+```
+
+**Sacar el vídeo del iPhone sin perder calidad ni fps.** Esto es lo más importante:
+
+- **Mac**: pásalo por AirDrop y, antes de enviar, entra en *Opciones* y activa *Todos los datos de fotos*. También puedes usar la app *Captura de Imagen* con el cable.
+- **Windows**: conecta el cable y copia desde `DCIM` con el Explorador.
+- **No lo envíes por WhatsApp, Telegram ni por correo.** Recomprimen el vídeo y la cámara lenta llega a 30 fps «estirada».
+- Si exportas la cámara lenta desde la app Fotos de forma normal, también puede salir a 30 fps. ShotLab avisa cuando el vídeo es de menos de 60 fps.
+
+**Android**: copia el fichero original desde `DCIM/Camera` por cable (MTP), sin compartirlo por apps.
+
+## Consejos de grabación
+
+- **Cámara lateral**, perpendicular a la dirección de tiro y **del lado del brazo de tiro**, a la altura de la cadera (≈1 m), sobre un trípode o apoyada. Así el codo y la rodilla se ven sin oclusiones.
+- **Encuadre**: el jugador entero, de pies a manos con los brazos estirados y el salto, con algo de margen. El jugador debe ocupar al menos la mitad del alto de la imagen. La orientación vertical u horizontal da igual. Si se va a moverse entre tiros, abre más el plano y no hagas zoom.
+- **Fps**: lo ideal son 120 o 240 (cámara lenta) para el release; el mínimo, 60. A 30 fps el release tiene una incertidumbre de ±17 ms o más.
+- **Luz**: mucha luz y uniforme. Con poca luz el móvil alarga la exposición y la muñeca sale borrosa justo en el release. Evita el contraluz (no grabes contra una ventana o el sol) y, si es posible, que la ropa contraste con el fondo.
+- **Otras personas**: mejor que quien recoge rebotes no pase entre la cámara y el tirador. Si hay alguien más cerca de la cámara, usa `--set pose.initial_target=left|right|center`.
+- **Varios tiros por vídeo**: sin problema. Deja al menos 1,5 s entre tiros (umbral `phases.min_shot_separation_s`).
+- **Futuras grabaciones con dos cámaras**: da una palmada al empezar, delante de las dos. Servirá para la sincronización por audio.
+
+## Visor web
+
+Ver la sección dedicada más abajo.
+
+## Datos, privacidad y copias de seguridad
+
+Los vídeos son de menores:
+- Nunca se suben al repositorio (`data/` está en `.gitignore`) ni a servicios externos.
+- No pongas `data/` en `/config/www`, que es la raíz de una web pública de este servidor.
+- La web de la fase 4 llevará autenticación.
+
+**Persistencia**: `/config` es un *bind mount* del disco del host, así que persiste aunque se recree el contenedor. La raíz del contenedor (`/`) no persiste. FFmpeg y Python vienen en la imagen, y el entorno `.venv` está dentro de `/config`.
+
+**Copias de seguridad**. Propuesta:
+
+1. **rsync a un equipo tuyo**, por ejemplo un NAS o un ordenador de casa. Es lo más sencillo y ya está instalado. Lanzado desde tu equipo, trae los datos:
+   ```bash
+   rsync -aH --delete usuario@mi-vps:/config/workspace/ShootLab/data/ /ruta/backup/shotlab-data/
+   ```
+   Para tener historial, combínalo con instantáneas del destino (Time Machine, snapshots del NAS) o cambia el destino por fecha usando `--link-dest`.
+2. **restic** (recomendado si el destino no es tuyo del todo, o para tener versiones): copias cifradas, deduplicadas y con versiones, a un disco o servidor propio por SFTP. Los datos salen cifrados y la clave no sale del VPS.
+   ```bash
+   # restic no está en la imagen: descarga el binario estático en /config/bin para que persista
+   export RESTIC_REPOSITORY=sftp:usuario@mi-nas:/backups/shotlab
+   export RESTIC_PASSWORD_FILE=/config/.restic-pass     # chmod 600
+   restic init                                           # una vez
+   restic backup /config/workspace/ShootLab/data --exclude '*/normalized.mp4'
+   restic forget --keep-daily 7 --keep-weekly 8 --keep-monthly 12 --prune
+   ```
+   El `--exclude` es opcional: los vídeos normalizados se pueden regenerar a partir de los originales.
+
+No uses servicios de almacenamiento en la nube si no cifras antes los datos (restic lo hace).
