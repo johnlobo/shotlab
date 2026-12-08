@@ -1,0 +1,114 @@
+"""Interfaz de línea de comandos: python -m shotlab <comando>."""
+
+from __future__ import annotations
+
+from enum import Enum
+from pathlib import Path
+from typing import Optional
+
+import typer
+
+from shotlab.config import Config, apply_overrides, load_toml, to_toml
+
+app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="ShotLab: análisis de la mecánica de tiro en baloncesto.",
+)
+
+
+class Hand(str, Enum):
+    auto = "auto"
+    left = "left"
+    right = "right"
+
+
+class View(str, Enum):
+    side = "side"
+    front = "front"
+
+
+def build_config(
+    config_file: Optional[Path],
+    overrides: list[str],
+    **direct: object,
+) -> Config:
+    """Orden de prioridad: valores por defecto < --config < opciones directas < --set."""
+    cfg = Config()
+    if config_file is not None:
+        load_toml(cfg, config_file)
+    from shotlab.config import set_value
+
+    for key, value in direct.items():
+        if value is not None:
+            set_value(cfg, key.replace("__", "."), value)
+    apply_overrides(cfg, overrides)
+    return cfg
+
+
+@app.command()
+def analyze(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False, help="Vídeo de entrada (.mov, .mp4…)."),
+    player: str = typer.Option(..., "--player", "-p", help="Nombre del jugador."),
+    out: Path = typer.Option(Path("data/out"), "--out", "-o", help="Carpeta raíz de resultados."),
+    hand: Hand = typer.Option(Hand.auto, help="Mano de tiro; auto la detecta."),
+    view: View = typer.Option(View.side, help="Vista de la cámara."),
+    height_cm: Optional[float] = typer.Option(None, help="Estatura del jugador hoy (cm), opcional."),
+    pose_fps: Optional[float] = typer.Option(None, help="Fps para la pose (por defecto 60)."),
+    camera: str = typer.Option("cam1", help="Identificador de la cámara (para varias cámaras, fase 3)."),
+    config_file: Optional[Path] = typer.Option(None, "--config", exists=True, help="Fichero TOML con umbrales."),
+    overrides: list[str] = typer.Option([], "--set", help="Sobrescribe un parámetro: seccion.campo=valor (repetible)."),
+    csv: bool = typer.Option(False, "--csv", help="Guardar también los datos en CSV."),
+    session_name: Optional[str] = typer.Option(None, help="Nombre de la carpeta de sesión (por defecto automático)."),
+) -> None:
+    """Analiza un vídeo de tiro: normaliza, extrae pose, suaviza, calcula ángulos y detecta tiros y fases."""
+    try:
+        cfg = build_config(
+            config_file,
+            overrides,
+            metrics__hand=hand.value,
+            metrics__view=view.value,
+            metrics__height_cm=height_cm,
+            pose__pose_fps=pose_fps,
+        )
+    except (KeyError, ValueError) as e:
+        raise typer.BadParameter(str(e)) from e
+
+    from shotlab.pipeline import run_analysis
+
+    session_dir = run_analysis(
+        video=video,
+        player=player,
+        out_root=out,
+        cfg=cfg,
+        camera=camera,
+        write_csv=csv,
+        session_name=session_name,
+    )
+    typer.echo(f"\nResultados en: {session_dir}")
+
+
+@app.command("config")
+def show_config(
+    config_file: Optional[Path] = typer.Option(None, "--config", exists=True),
+    overrides: list[str] = typer.Option([], "--set"),
+) -> None:
+    """Muestra la configuración efectiva en TOML (útil como plantilla para --config)."""
+    cfg = build_config(config_file, overrides)
+    typer.echo(to_toml(cfg))
+
+
+@app.command()
+def serve(
+    dir: Path = typer.Option(Path("data/out"), "--dir", help="Carpeta de resultados a mostrar."),
+    host: str = typer.Option("127.0.0.1", help="Interfaz de escucha. Por defecto solo local."),
+    port: int = typer.Option(8080, help="Puerto."),
+) -> None:
+    """Visor web de solo lectura de los resultados."""
+    from shotlab.web.server import run_server
+
+    run_server(results_dir=dir, host=host, port=port)
+
+
+if __name__ == "__main__":
+    app()

@@ -1,0 +1,22 @@
+# Datos (vídeos de menores): nunca al repositorio
+data/
+out/
+*.mp4
+*.mov
+*.MOV
+*.m4v
+*.wav
+*.parquet
+*.db
+
+# Modelos descargados
+models/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+build/
+dist/
