@@ -198,7 +198,7 @@ class BallConfig:
     """Fps máximos a los que se busca el balón en cada ventana."""
     window_before_s: float = 0.25
     window_after_s: float = 1.8
-    start_before_s: float = 0.10
+    start_before_s: float = 0.20
     start_after_s: float = 0.15
     start_max_dist_torso: float = 1.5
     """El balón debe estar a menos de esto (torsos) de la muñeca de tiro en el release."""
