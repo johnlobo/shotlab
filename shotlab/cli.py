@@ -164,6 +164,67 @@ def reanalyze(
     typer.echo(f"\nResultados actualizados en: {sdir}")
 
 
+@app.command()
+def sync(
+    sessions: list[Path] = typer.Argument(..., help="Carpetas de sesión de cada cámara (la primera es la referencia)."),
+    name: Optional[str] = typer.Option(None, help="Nombre de la carpeta del grupo (por defecto automático)."),
+    config_file: Optional[Path] = typer.Option(None, "--config", exists=True),
+    overrides: list[str] = typer.Option([], "--set", help="seccion.campo=valor (p. ej. sync.max_lag_s=60)."),
+) -> None:
+    """Sincroniza varias cámaras ya analizadas (palmada + releases) y crea un grupo con informe y vídeo combinados."""
+    from shotlab.sync import create_group
+
+    for d in sessions:
+        if not d.is_dir():
+            raise typer.BadParameter(f"{d} no es una carpeta de sesión")
+    cfg = build_config(config_file, overrides)
+    try:
+        gdir = create_group(sessions, cfg, name=name)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    typer.echo(f"\nGrupo en: {gdir}")
+
+
+@app.command("analyze-multi")
+def analyze_multi(
+    videos: list[Path] = typer.Argument(..., exists=True, dir_okay=False,
+                                        help="Un vídeo por cámara, grabados a la vez (el primero es la referencia)."),
+    player: str = typer.Option(..., "--player", "-p"),
+    out: Path = typer.Option(Path("data/out"), "--out", "-o"),
+    camera: list[str] = typer.Option([], "--camera", help="Nombre de cada cámara, en orden (p. ej. lateral, frontal)."),
+    view: list[View] = typer.Option([], "--view", help="Vista de cada cámara, en orden (side o front)."),
+    hand: Hand = typer.Option(Hand.auto),
+    height_cm: Optional[float] = typer.Option(None),
+    hoop: list[str] = typer.Option([], "--hoop", help="Aro de cada cámara, en orden ('-' si no se ve)."),
+    name: Optional[str] = typer.Option(None, help="Nombre del grupo."),
+    config_file: Optional[Path] = typer.Option(None, "--config", exists=True),
+    overrides: list[str] = typer.Option([], "--set"),
+) -> None:
+    """Analiza los vídeos de varias cámaras (cada uno en 2D por separado) y los sincroniza en un grupo."""
+    from shotlab.pipeline import run_analysis
+    from shotlab.sync import create_group
+
+    n = len(videos)
+    if n < 2:
+        raise typer.BadParameter("Pasa al menos dos vídeos")
+    cams = camera or [f"cam{i + 1}" for i in range(n)]
+    if len(cams) != n or (view and len(view) != n) or (hoop and len(hoop) != n):
+        raise typer.BadParameter("--camera, --view y --hoop deben repetirse una vez por vídeo")
+    dirs = []
+    for i, v in enumerate(videos):
+        typer.echo(f"\n===== Cámara {cams[i]} · {v.name}")
+        h = hoop[i] if hoop else None
+        cfg = build_config(
+            config_file, overrides, metrics__hand=hand.value, metrics__height_cm=height_cm,
+            metrics__view=(view[i].value if view else None),
+            ball__hoop=None if h in (None, "-", "") else parse_hoop(h),
+        )
+        dirs.append(run_analysis(video=v, player=player, out_root=out, cfg=cfg, camera=cams[i]))
+    typer.echo("\n===== Sincronización")
+    gdir = create_group(dirs, build_config(config_file, overrides), name=name)
+    typer.echo(f"\nGrupo en: {gdir}")
+
+
 @app.command("hoop-grid")
 def hoop_grid(
     session_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Carpeta de la sesión."),

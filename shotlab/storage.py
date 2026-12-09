@@ -82,6 +82,7 @@ def connect(db_path: str | Path) -> Iterator[sqlite3.Connection]:
     con.execute("PRAGMA foreign_keys = ON")
     try:
         con.executescript(SCHEMA)
+        _migrate(con)
         con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
         yield con
         con.commit()
@@ -92,6 +93,18 @@ def connect(db_path: str | Path) -> Iterator[sqlite3.Connection]:
         con.close()
 
 
+def _migrate(con: sqlite3.Connection) -> None:
+    """Añade columnas nuevas a bases de datos creadas con versiones anteriores."""
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(sessions)")}
+    for col, typ in (("sync_group", "TEXT"), ("sync_offset_s", "REAL")):
+        if col not in cols:
+            con.execute(f"ALTER TABLE sessions ADD COLUMN {col} {typ}")
+
+
+def is_group(report: dict[str, Any]) -> bool:
+    return (report.get("session") or {}).get("type") == "multi"
+
+
 def _player_id(con: sqlite3.Connection, name: str) -> int:
     con.execute("INSERT OR IGNORE INTO players(name) VALUES (?)", (name.strip(),))
     return int(con.execute("SELECT id FROM players WHERE name = ?", (name.strip(),)).fetchone()["id"])
@@ -100,6 +113,8 @@ def _player_id(con: sqlite3.Connection, name: str) -> int:
 def save_session(con: sqlite3.Connection, session_dir: str, report: dict[str, Any]) -> int:
     """Inserta o reemplaza una sesión (por nombre de carpeta) con sus tiros y métricas."""
     s = report.get("session") or {}
+    if is_group(report):
+        raise ValueError("los grupos multicámara no se guardan como sesión (sus tiros ya están en cada cámara)")
     pid = _player_id(con, s.get("player") or "?")
     height = s.get("player_height_cm")
     recorded = s.get("recorded_at")
@@ -109,11 +124,11 @@ def save_session(con: sqlite3.Connection, session_dir: str, report: dict[str, An
     con.execute("DELETE FROM sessions WHERE session_dir = ?", (session_dir,))  # cascada a tiros y métricas
     cur = con.execute(
         """INSERT INTO sessions(player_id, session_dir, recorded_at, analyzed_at, video, camera, view,
-                                view_estimated, fps, height_cm, n_shots, shotlab_version)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                view_estimated, fps, height_cm, n_shots, shotlab_version, sync_group, sync_offset_s)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (pid, session_dir, recorded, s.get("analyzed_at"), s.get("video"), s.get("camera"), s.get("view"),
          (report.get("view_estimate") or {}).get("view"), s.get("fps"), height, s.get("n_shots"),
-         s.get("shotlab_version")),
+         s.get("shotlab_version"), (s.get("sync") or {}).get("group"), (s.get("sync") or {}).get("offset_s")),
     )
     sid = int(cur.lastrowid)
     for sh in report.get("shots", []):
@@ -150,11 +165,13 @@ def sync(db_path: str | Path, results_dir: str | Path) -> dict[str, int]:
     """
     results_dir = Path(results_dir)
     dirs = sorted(d for d in results_dir.iterdir() if (d / "report.json").is_file()) if results_dir.is_dir() else []
-    names = {d.name for d in dirs}
+    reports = {d.name: json.loads((d / "report.json").read_text(encoding="utf-8")) for d in dirs}
+    reports = {k: v for k, v in reports.items() if not is_group(v)}
+    names = set(reports)
     imported = 0
     with connect(db_path) as con:
-        for d in dirs:
-            save_session(con, d.name, json.loads((d / "report.json").read_text(encoding="utf-8")))
+        for name, rep in reports.items():
+            save_session(con, name, rep)
             imported += 1
         stale = [r["session_dir"] for r in con.execute("SELECT session_dir FROM sessions")
                  if r["session_dir"] not in names]

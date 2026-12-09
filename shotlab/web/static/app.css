@@ -113,3 +113,6 @@ td.stat { font-weight: 600; }
 .obs-info .obs-icon { color: var(--muted); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 details.warn summary { cursor: pointer; font-weight: 600; }
+
+.cams { list-style: none; padding: 0; margin: 0; display: grid; gap: .35rem; }
+.cams a { font-weight: 600; }

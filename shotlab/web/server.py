@@ -27,8 +27,8 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 STATIC = Path(__file__).parent / "static"
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
-VIDEO_FILES = ("overlay.mp4", "normalized.mp4")
-JSON_FILES = ("report.json", "analysis.json", "session.json")
+VIDEO_FILES = ("combined.mp4", "overlay.mp4", "normalized.mp4")
+JSON_FILES = ("report.json", "analysis.json", "session.json", "sync.json")
 MEDIA_TYPES = {".mp4": "video/mp4", ".png": "image/png", ".json": "application/json"}
 STATIC_FILES = {"app.js": "text/javascript", "app.css": "text/css"}
 
@@ -145,7 +145,10 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
                     "n_shots": s.get("n_shots"),
                     "camera": s.get("camera"),
                     "view": s.get("view"),
-                    "has_overlay": has_file(d, "overlay.mp4"),
+                    "has_overlay": has_file(d, "overlay.mp4") or has_file(d, "combined.mp4"),
+                    "type": s.get("type", "single"),
+                    "n_cameras": len(s.get("sessions") or []) or 1,
+                    "group": (s.get("sync") or {}).get("group"),
                     "has_report": has_file(d, "report.json"),
                 })
         items.sort(key=lambda x: x.get("recorded_at") or "", reverse=True)
@@ -190,12 +193,15 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
                     "made": s.get("made"),
                     "made_source": s.get("made_source"),
                     "made_reason": (s.get("ball") or {}).get("result_reason"),
+                    "metrics_source": s.get("metrics_source"),
+                    "cameras": s.get("cameras"),
                     "phases": s.get("phases", {}),
                 }
                 for s in data.get("shots", [])
             ],
             "consistency": data.get("consistency"),
             "observations": data.get("observations", []),
+            "sync": read_json(d, "sync.json"),
             "metric_defs": data.get("metric_defs"),
             "view_estimate": data.get("view_estimate"),
             "plots": [f"/media/{sid}/plots/{p}" for p in plots],

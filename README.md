@@ -163,6 +163,31 @@ Necesita las dependencias opcionales, que ya están instaladas en este VPS:
 
 **Encuadre para la fase 2**: el balón tiene que verse **durante su vuelo**, al menos hasta que empieza a bajar, y, para el acierto, también el aro. Abre más el plano que para la fase 1 o usa una segunda cámara.
 
+## Fase 3: varias cámaras
+
+Graba con dos o más móviles a la vez, por ejemplo uno lateral y otro frontal o detrás del tirador viendo el aro, y **da una palmada fuerte al empezar**, delante de los dos. Cada cámara se analiza en 2D por separado y después se sincronizan:
+
+```bash
+# Todo en uno: analiza cada vídeo y los sincroniza (el primero es la referencia)
+python -m shotlab analyze-multi lateral.mp4 frontal.mp4 -p Martin --height-cm 178 \
+    --camera lateral --camera frontal --view side --view front --hoop - --hoop 300,210,70
+
+# O, con sesiones ya analizadas:
+python -m shotlab sync data/out/<sesión_lateral> data/out/<sesión_frontal>
+```
+
+- **Audio**: se calcula la correlación cruzada de la envolvente de ataques (palmada, botes) a 1 kHz.
+  - Primero se busca en los primeros 20 s y, si la confianza es baja, en el audio completo.
+  - Con audio real de exterior recupera el desfase con 1 ms de error.
+  - El desfase máximo es `sync.max_lag_s` (30 s). Si empezaste a grabar con más diferencia, súbelo con `--set sync.max_lag_s=60`.
+- **Ajuste fino con los releases**: se emparejan los tiros de las dos cámaras y se corrige con la mediana de las diferencias de release, hasta 120 ms. Así se absorbe el retraso entre audio y vídeo de cada móvil. Si no hay audio útil, se sincroniza solo con los releases.
+- **Grupo**: carpeta `data/out/<jugador>_<fecha>_multi-Ncam/` con:
+  - `sync.json`: desfases, método, confianza y tiros emparejados. El convenio es `t_referencia = t_cámara + offset_s`.
+  - `report.json`: informe combinado, en el que **cada métrica sale de la cámara que mejor la ve** (ángulos de la lateral; acierto de la que ve el aro; se guarda en `metrics_source`).
+  - `combined.mp4`: las cámaras sincronizadas lado a lado si son verticales, o una encima de otra si son horizontales.
+- **Visor**: el grupo aparece como «N cámaras sincronizadas», con enlaces a la sesión de cada cámara.
+- **Base de datos**: guarda en cada cámara su grupo y su desfase. El grupo no cuenta como sesión aparte, para no duplicar tiros.
+
 ## Historial (SQLite)
 
 Cada análisis se vuelca al final a `data/shotlab.db`, con jugadores, estatura por fecha, sesiones, tiros y métricas. Si el volcado falla, el análisis no se pierde: la fuente de verdad son las carpetas de sesión.
@@ -206,7 +231,7 @@ rsync -avP ~/Videos/tiros/ usuario@mi-vps:/config/workspace/ShootLab/data/videos
 - **Luz**: mucha luz y uniforme. Con poca luz el móvil alarga la exposición y la muñeca sale borrosa justo en el release. Evita el contraluz (no grabes contra una ventana o el sol) y, si es posible, que la ropa contraste con el fondo.
 - **Otras personas**: mejor que quien recoge rebotes no pase entre la cámara y el tirador. Si hay alguien más cerca de la cámara, usa `--set pose.initial_target=left|right|center`.
 - **Varios tiros por vídeo**: sin problema. Deja al menos 1,5 s entre tiros (umbral `phases.min_shot_separation_s`).
-- **Futuras grabaciones con dos cámaras**: da una palmada al empezar, delante de las dos. Servirá para la sincronización por audio.
+- **Dos cámaras**: da una palmada fuerte al empezar, delante de las dos. Una lateral, del lado del brazo de tiro, mide el cuerpo y el ángulo de salida; la otra, de frente o detrás del tirador con el aro en el encuadre, mide el acierto. Las dos fijas.
 
 ## Visor web (solo lectura)
 

@@ -29,11 +29,12 @@ const STATUS = {
 const OBS_ICON = { ok: "✓", warn: "!", bad: "✗", info: "·" };
 const OBS_LABEL = { ok: "Bien", warn: "Atención", bad: "A mejorar", info: "Info" };
 
-function statusCell(v, nd, unit, st, dim, bold) {
+function statusCell(v, nd, unit, st, dim, bold, srcCam) {
   const s = STATUS[st] || null;
   const txt = v === null || v === undefined || !isFinite(v) ? "—" : fmt(v, nd) + unit;
   const cls = [bold ? "stat" : "", dim ? "lowconf" : ""].filter(Boolean).join(" ") || null;
-  return el("td", { class: cls, title: s ? s.label : null },
+  const title = [s ? s.label : null, srcCam ? "cámara: " + srcCam : null].filter(Boolean).join(" · ") || null;
+  return el("td", { class: cls, title },
     txt, s && s.icon && st !== "na" ? el("span", { class: "st st-" + st, "aria-label": s.label }, s.icon) : null);
 }
 
@@ -102,7 +103,9 @@ async function renderList() {
       el("div", { class: "small" }, s.video || ""),
       el("div", { class: "badges" },
         el("span", { class: "badge" }, `${s.n_shots ?? 0} tiro${s.n_shots === 1 ? "" : "s"}`),
-        el("span", { class: "badge grey" }, s.view === "front" ? "frontal" : "lateral"),
+        s.type === "multi" ? el("span", { class: "badge" }, `${s.n_cameras} cámaras sincronizadas`)
+          : el("span", { class: "badge grey" }, s.view === "front" ? "frontal" : "lateral"),
+        s.group ? el("span", { class: "badge grey" }, "en grupo") : null,
         s.camera ? el("span", { class: "badge grey" }, s.camera) : null,
         s.has_overlay ? null : el("span", { class: "badge grey" }, "sin esqueleto"),
       ),
@@ -155,6 +158,21 @@ async function renderSession(id) {
     parts.push(el("p", { class: "muted" }, "Sin vídeo en esta sesión."));
   }
 
+  if (d.sync && d.sync.cameras) {
+    parts.push(el("h2", {}, "Cámaras"));
+    parts.push(el("ul", { class: "cams" }, d.sync.cameras.map((c) =>
+      el("li", {},
+        el("a", { href: "#/s/" + encodeURIComponent(c.session) }, c.camera),
+        el("span", { class: "muted small" }, " · " + (c.method === "referencia" ? "referencia"
+          : `desfase ${fmt(c.offset_s, 3)} s (${c.method.replace(/_/g, " ")})`)
+          + (c.view ? ` · vista ${c.view === "side" ? "lateral" : c.view === "front" ? "frontal" : c.view}` : "")
+          + (c.release_pairs && c.method !== "referencia" ? ` · ${c.release_pairs.length} tiros emparejados` : "")
+          + (c.release_residual_ms !== null && c.release_residual_ms !== undefined && c.method !== "referencia"
+            ? ` (±${fmt(c.release_residual_ms, 0)} ms)` : "")),
+        c.warnings && c.warnings.length ? el("div", { class: "small", style: null }, "⚠ " + c.warnings.join("; ")) : null))));
+    parts.push(el("p", { class: "muted small" },
+      "Cada métrica del grupo sale de la cámara que mejor la ve (pasa el ratón por una celda para ver cuál)."));
+  }
   if (d.warnings && d.warnings.length) {
     const list = el("ul", {}, d.warnings.map((w) => el("li", {}, w)));
     // Con resumen, los avisos técnicos van plegados (el resumen ya los explica)
@@ -217,7 +235,8 @@ async function renderSession(id) {
       const refTxt = ref ? `${fmt(ref[0], 0)}–${fmt(ref[1], 0)}${unit.trim() === "°" ? "°" : ""}` : "";
       rows.push(el("tr", {}, el("td", {}, label + (unit && unit.trim() !== "°" ? ` (${unit.trim()})` : "")),
         el("td", { class: "muted" }, refTxt),
-        vals.map((v, i) => statusCell(v, nd, unit.trim() === "°" ? "°" : "", states[i], shots[i].included === false)),
+        vals.map((v, i) => statusCell(v, nd, unit.trim() === "°" ? "°" : "", states[i], shots[i].included === false,
+          false, shots[i].metrics_source ? shots[i].metrics_source[key] : null)),
         multi ? [
           statusCell(m, nd, unit.trim() === "°" ? "°" : "", c ? c.assessment_mean : null, false, true),
           el("td", { class: "stat", title: c && c.rating ? `Consistencia ${c.rating}` : "" },

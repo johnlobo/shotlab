@@ -141,6 +141,7 @@ def analyze_keypoints(
     write_csv: bool = False,
     warnings: list[str] | None = None,
     has_audio: bool = False,
+    session_extra: dict | None = None,
 ) -> Path:
     """Etapas 3-6 a partir de keypoints ya calculados (las usa `analyze` y `reanalyze`)."""
     base_warnings = list(warnings or [])  # avisos de normalización: se conservan al reanalizar
@@ -250,6 +251,7 @@ def analyze_keypoints(
         "has_audio": bool(has_audio),
         "hoop": list(cfg.ball.hoop) if cfg.ball.hoop else None,
         "made_manual": list(cfg.ball.made_manual) if cfg.ball.made_manual else None,
+        **(session_extra or {}),
     }
     write_json(sdir / "session.json", session)
     analysis = {
@@ -418,6 +420,7 @@ def reanalyze_session(sdir: Path, cfg_overrides: list[str], config_file: Path | 
         sdir, raw, vmeta, cfg, player=session["player"], recorded_at=session.get("recorded_at", ""),
         video_name=session.get("video", ""), camera=session.get("camera", "cam1"), write_csv=write_csv,
         warnings=prev.get("base_warnings", vmeta.get("warnings", [])), has_audio=bool(session.get("has_audio")),
+        session_extra={"sync": session["sync"]} if session.get("sync") else None,
     )
 
 

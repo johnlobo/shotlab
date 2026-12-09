@@ -223,6 +223,32 @@ class BallConfig:
 
 
 @dataclass
+class SyncConfig:
+    """Fase 3: sincronización de varias cámaras."""
+
+    env_rate: float = 1000.0
+    """Muestras/s de la envolvente de ataques del audio (1 kHz = 1 ms de resolución)."""
+    highpass_hz: float = 400.0
+    """Filtro paso alto antes de la envolvente: quita ruido grave (viento, tráfico)."""
+    search_window_s: float = 20.0
+    """Primero se busca la palmada en estos primeros segundos de cada audio."""
+    max_lag_s: float = 30.0
+    """Desfase máximo entre cámaras (lo que tardaste en pulsar grabar en cada móvil)."""
+    peak_exclusion_s: float = 0.05
+    min_confidence: float = 1.5
+    """Pico de correlación / segundo pico mínimo para fiarse del audio."""
+    refine_with_releases: bool = True
+    release_tolerance_s: float = 0.25
+    min_release_pairs: int = 2
+    max_release_correction_s: float = 0.12
+    """Corrección máxima que pueden aplicar los releases sobre el desfase del audio."""
+    combined_video: bool = True
+    combined_size: int = 720
+    """Alto (cámaras verticales, lado a lado) o ancho (horizontales, una encima de otra) de cada cámara."""
+    combined_fps_max: float = 60.0
+
+
+@dataclass
 class StorageConfig:
     enabled: bool = True
     """Volcar cada sesión analizada a SQLite al terminar (si falla, el análisis no se pierde)."""
@@ -240,6 +266,7 @@ class Config:
     render: RenderConfig = field(default_factory=RenderConfig)
     storage: StorageConfig = field(default_factory=StorageConfig)
     ball: BallConfig = field(default_factory=BallConfig)
+    sync: SyncConfig = field(default_factory=SyncConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
