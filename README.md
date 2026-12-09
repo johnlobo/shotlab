@@ -162,6 +162,20 @@ ssh -N -L 8090:localhost:8090 usuario@mi-vps
 
 En el móvil puedes hacer lo mismo con un cliente SSH que permita reenvío de puertos, como Termius o Blink en iOS, o JuiceSSH y Termux en Android.
 
+### Si ShotLab corre dentro de un contenedor Docker (este VPS)
+
+El contenedor tiene su propia red. Un túnel a `localhost:8090` del host no llega al `127.0.0.1` del contenedor y da *Connection refused*. Para resolverlo:
+
+```bash
+scripts/visor-docker.sh        # escucha en la IP del contenedor, con autenticación, en segundo plano
+scripts/visor-docker.sh stop   # lo para
+```
+
+- El script muestra la IP del contenedor (en este VPS, `172.30.0.5`) y el túnel que hay que abrir: `ssh -N -L 8090:172.30.0.5:8090 usuario@tu-vps`.
+- Las credenciales están en `/config/.shotlab-viewer.env`, con permisos 600 y fuera del repositorio. Si el fichero no existe, el script lo crea con una contraseña aleatoria.
+- El puerto **no se publica a Internet**: solo es accesible desde el host y desde los contenedores de su misma red Docker, y por eso lleva igualmente usuario y contraseña.
+- La IP puede cambiar si se recrea el contenedor. El script la vuelve a calcular cada vez.
+
 ### Alternativa: HTTPS con proxy inverso
 
 La autenticación básica sin HTTPS envía la contraseña en claro, así que solo tiene sentido detrás de TLS. El visor sigue escuchando en local y el proxy (Caddy, nginx…) publica el HTTPS. Ejemplo con Caddy, que obtiene el certificado solo:
