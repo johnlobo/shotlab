@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "note": "Ejemplo inventado. El catálogo real va en data/drills.json (fuera de git): python -m shotlab drills build",
+  "drills": [
+    {
+      "id": "subida-unica-pared",
+      "fault_ids": ["timing_potencia"],
+      "name": "Subida en un solo movimiento contra la pared",
+      "steps": "De pie a un paso de la pared, flexiona rodillas y, al empezar a estirarlas, sube el balón sin pararte hasta soltarlo contra la pared. 3 series de 10, despacio.",
+      "duration_min": 3,
+      "level": "iniciación",
+      "needs_hoop": false,
+      "home_friendly": true,
+      "source_code": null,
+      "source_url": null,
+      "draft": false
+    },
+    {
+      "id": "tiro-alto-una-mano",
+      "fault_ids": ["arco_plano", "codo_alineacion"],
+      "name": "Tiro a una mano con arco alto",
+      "steps": "A un metro del aro, solo con la mano de tiro: el balón tiene que subir por encima del tablero antes de caer. 15 tiros por serie.",
+      "duration_min": 4,
+      "level": "iniciación",
+      "needs_hoop": true,
+      "home_friendly": false,
+      "source_code": null,
+      "source_url": null,
+      "draft": false
+    },
+    {
+      "id": "aterrizaje-en-marca",
+      "fault_ids": ["equilibrio_caida"],
+      "name": "Caer en la misma marca",
+      "steps": "Pon una marca en el suelo, tira saltando desde ella y aguanta dos segundos donde caes. Si no caes sobre la marca, repite más suave.",
+      "duration_min": 3,
+      "level": "intermedio",
+      "needs_hoop": true,
+      "home_friendly": false,
+      "source_code": null,
+      "source_url": null,
+      "draft": false
+    }
+  ]
+}

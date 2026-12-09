@@ -277,6 +277,80 @@ def hoop_grid(
                f"  python -m shotlab reanalyze {session_dir} --hoop x,y,diámetro")
 
 
+drills_app = typer.Typer(help="Catálogo de ejercicios (fase 5).", no_args_is_help=True)
+app.add_typer(drills_app, name="drills")
+
+
+@drills_app.command("build")
+def drills_build(
+    source: Path = typer.Option(..., "--source", exists=True, dir_okay=False,
+                                help="JSON con las publicaciones guardadas (clave 'reels')."),
+    out: Path = typer.Option(Path("data/drills.json"), "--out", help="Catálogo a generar (fuera de git)."),
+    force: bool = typer.Option(False, "--force", help="Sobrescribir un catálogo existente (perderías cambios a mano)."),
+    per_fault: int = typer.Option(6, help="Publicaciones candidatas por fallo."),
+) -> None:
+    """Genera un BORRADOR del catálogo a partir de las publicaciones guardadas, para revisar a mano."""
+    from collections import Counter
+
+    from shotlab.drills import build_catalog
+
+    try:
+        cat = build_catalog(source, out, force=force, per_fault=per_fault)
+    except FileExistsError as e:
+        raise typer.BadParameter(str(e)) from e
+    per = Counter(f for d in cat["drills"] for f in d["fault_ids"])
+    typer.echo(f"Borrador con {len(cat['drills'])} ejercicios en {out}")
+    for f, n in sorted(per.items()):
+        typer.echo(f"  {f:<20} {n}")
+    typer.echo("Revisa cada ejercicio: escribe 'steps' con tus palabras, ajusta duración/nivel y pon draft=false.")
+
+
+@drills_app.command("list")
+def drills_list(
+    fault: Optional[str] = typer.Option(None, "--fault", help="Id del fallo (p. ej. timing_potencia)."),
+    catalog: Path = typer.Option(Path("data/drills.json"), "--catalog"),
+    home: bool = typer.Option(False, "--home", help="Solo ejercicios para casa (sin aro)."),
+) -> None:
+    """Consulta el catálogo, por fallo."""
+    from shotlab.drills import drills_for, load_catalog
+    from shotlab.faults import FAULT_BY_ID, FAULTS
+
+    if fault and fault not in FAULT_BY_ID:
+        raise typer.BadParameter(f"Fallo desconocido. Opciones: {', '.join(FAULT_BY_ID)}")
+    cat = load_catalog(catalog)
+    if not cat:
+        typer.echo(f"No hay catálogo en {catalog}. Créalo con: python -m shotlab drills build --source <json>")
+        return
+    for f in ([FAULT_BY_ID[fault]] if fault else FAULTS):
+        ds = drills_for(cat, f.id, home=True if home else None)
+        typer.echo(f"\n{f.name} [{f.id}] · {len(ds)} ejercicio(s)")
+        for d in ds:
+            flags = " ".join(x for x in ("borrador" if d.draft else "", "casa" if d.home_friendly else "",
+                                         "aro" if d.needs_hoop else "") if x)
+            typer.echo(f"  - {d.name} ({d.duration_min:g} min, {d.level}{', ' + flags if flags else ''})")
+            if d.steps:
+                typer.echo(f"      {d.steps}")
+            if d.source_url:
+                typer.echo(f"      {d.source_url}")
+
+
+@drills_app.command("check")
+def drills_check(catalog: Path = typer.Option(Path("data/drills.json"), "--catalog")) -> None:
+    """Valida el catálogo (campos, ids, fallos y niveles)."""
+    import json as _json
+
+    from shotlab.drills import validate
+
+    if not catalog.is_file():
+        raise typer.BadParameter(f"No existe {catalog}")
+    errs = validate(_json.loads(catalog.read_text(encoding="utf-8")))
+    if errs:
+        for e in errs:
+            typer.echo(f"  ✗ {e}")
+        raise typer.Exit(1)
+    typer.echo("Catálogo correcto.")
+
+
 db_app = typer.Typer(help="Base de datos SQLite (historial de jugadores, sesiones y tiros).", no_args_is_help=True)
 app.add_typer(db_app, name="db")
 
