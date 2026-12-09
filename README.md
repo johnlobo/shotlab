@@ -169,7 +169,7 @@ Graba con dos o más móviles a la vez, por ejemplo uno lateral y otro frontal o
 
 ```bash
 # Todo en uno: analiza cada vídeo y los sincroniza (el primero es la referencia)
-python -m shotlab analyze-multi lateral.mp4 frontal.mp4 -p Martin --height-cm 178 \
+python -m shotlab analyze-multi lateral.mp4 frontal.mp4 -p Ana --height-cm 150 \
     --camera lateral --camera frontal --view side --view front --hoop - --hoop 300,210,70
 
 # O, con sesiones ya analizadas:
@@ -194,8 +194,8 @@ Cada análisis se vuelca al final a `data/shotlab.db`, con jugadores, estatura p
 
 ```bash
 python -m shotlab players                         # jugadores, nº de sesiones y tiros válidos, última estatura
-python -m shotlab history -p Martin               # evolución por sesión: media y DE de cada métrica
-python -m shotlab history -p Martin -m elbow_at_release_deg -m load_to_release_s
+python -m shotlab history -p Ana                  # evolución por sesión: media y DE de cada métrica
+python -m shotlab history -p Ana -m elbow_at_release_deg -m load_to_release_s
 python -m shotlab db sync                         # reconstruye la BD desde data/out (y quita sesiones borradas)
 ```
 

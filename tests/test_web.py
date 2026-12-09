@@ -10,7 +10,7 @@ from shotlab.web.server import create_app, is_loopback
 @pytest.fixture
 def results(tmp_path):
     root = tmp_path / "out"
-    s = root / "hugo_2026-12-08_100000_img-1"
+    s = root / "ana_2026-12-08_100000_img-1"
     (s / "plots").mkdir(parents=True)
     (s / "session.json").write_text(json.dumps({"player": "Ana", "recorded_at": "2026-12-08T10:00:00",
                                                 "video": "IMG_1.MOV", "n_shots": 1, "fps": 60}))
