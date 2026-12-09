@@ -59,6 +59,17 @@ python -m shotlab analyze tiro.mov -p Pablo --set pose.initial_target=left
 python -m shotlab config --set signals.min_confidence=0.4
 ```
 
+### Reanalizar sin recalcular la pose
+
+Calcular la pose es lo lento (minutos). Para probar otros umbrales sobre una sesión ya analizada, usa:
+
+```bash
+python -m shotlab reanalyze data/out/<sesión> --set phases.min_wrist_speed=2.5
+python -m shotlab reanalyze data/out/<sesión> --hand right --height-cm 160
+```
+
+Repite el suavizado, los ángulos, los tiros y las fases a partir de `keypoints_raw.parquet` en unos segundos, y sobrescribe los resultados de esa sesión. Se conservan el jugador, la estatura, la vista y la cámara, salvo que los cambies con estas opciones.
+
 ### Salida
 
 Cada análisis crea su propia carpeta: `data/out/<jugador>_<fecha-grabación>_<vídeo>/`.
@@ -78,7 +89,7 @@ Cada análisis crea su propia carpeta: `data/out/<jugador>_<fecha-grabación>_<v
 ### Unidades
 
 - **Ángulos**: grados, ángulo interno de la articulación (180° = extendida).
-- **Alturas**: en *torsos*, es decir, múltiplos de la distancia hombros-caderas del propio jugador. También en fracción de su estatura estimada (`release_height_rel_stature`). Ambas se pueden comparar entre sesiones aunque los niños crezcan o la cámara esté a otra distancia.
+- **Alturas**: en *torsos*, es decir, múltiplos de la distancia hombros-caderas del propio jugador, medida frame a frame con una mediana móvil de 1 s (así no influye que la cámara se acerque o se aleje). También en fracción de su estatura estimada (`release_height_rel_stature`). Ambas se pueden comparar entre sesiones aunque los niños crezcan o la cámara esté a otra distancia.
 - **Tiempos**: segundos. Las frecuencias de filtro y los umbrales de tiempo están en Hz y segundos, nunca en frames.
 
 ### Cómo se detecta el tiro
