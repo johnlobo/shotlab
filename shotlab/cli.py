@@ -88,6 +88,35 @@ def analyze(
     typer.echo(f"\nResultados en: {session_dir}")
 
 
+@app.command()
+def reanalyze(
+    session_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Carpeta de una sesión ya analizada."),
+    hand: Optional[Hand] = typer.Option(None, help="Forzar la mano de tiro."),
+    view: Optional[View] = typer.Option(None, help="Vista de la cámara."),
+    height_cm: Optional[float] = typer.Option(None, help="Estatura del jugador ese día (cm)."),
+    config_file: Optional[Path] = typer.Option(None, "--config", exists=True, help="Fichero TOML con umbrales."),
+    overrides: list[str] = typer.Option([], "--set", help="Sobrescribe un parámetro: seccion.campo=valor (repetible)."),
+    csv: bool = typer.Option(False, "--csv", help="Guardar también los datos en CSV."),
+) -> None:
+    """Repite suavizado, ángulos, tiros y fases de una sesión con otros umbrales, sin recalcular la pose.
+
+    Sobrescribe los resultados de la sesión (keypoints suavizados, ángulos, analysis.json).
+    Si la pose se calculó a menos fps que el vídeo, el afinado del release sí vuelve a usar el modelo.
+    """
+    from shotlab.pipeline import AnalysisError, reanalyze_session
+
+    try:
+        sdir = reanalyze_session(
+            session_dir, overrides, config_file, write_csv=csv,
+            metrics__hand=hand.value if hand else None,
+            metrics__view=view.value if view else None,
+            metrics__height_cm=height_cm,
+        )
+    except (KeyError, ValueError, AnalysisError) as e:
+        raise typer.BadParameter(str(e)) from e
+    typer.echo(f"\nResultados actualizados en: {sdir}")
+
+
 @app.command("config")
 def show_config(
     config_file: Optional[Path] = typer.Option(None, "--config", exists=True),

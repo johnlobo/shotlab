@@ -122,6 +122,36 @@ def run_analysis(
     say(f"2/6 Pose ({cfg.pose.backend}/{cfg.pose.model}) a {fs:g} fps (1 de cada {step} frames)…")
     raw = run_pose(norm_path, range(0, n_frames, step), fps, width, cfg.pose, label="pose")
     _write_table(raw, sdir / "keypoints_raw", write_csv)
+
+    return analyze_keypoints(
+        sdir, raw, vmeta, cfg, player=player, recorded_at=when.isoformat(), video_name=video.name,
+        camera=camera, write_csv=write_csv, warnings=warnings, has_audio=bool(has_audio),
+    )
+
+
+def analyze_keypoints(
+    sdir: Path,
+    raw: pd.DataFrame,
+    vmeta: dict,
+    cfg: Config,
+    player: str,
+    recorded_at: str,
+    video_name: str,
+    camera: str = "cam1",
+    write_csv: bool = False,
+    warnings: list[str] | None = None,
+    has_audio: bool = False,
+) -> Path:
+    """Etapas 3-6 a partir de keypoints ya calculados (las usa `analyze` y `reanalyze`)."""
+    base_warnings = list(warnings or [])  # avisos de normalización: se conservan al reanalizar
+    warnings = list(base_warnings)
+    norm_path = sdir / "normalized.mp4"
+    fps = float(vmeta["normalized"]["fps"])
+    n_frames = int(vmeta["normalized"]["nb_frames"] or round(vmeta["normalized"]["duration"] * fps))
+    width = int(vmeta["normalized"]["width"])
+    frames = raw["frame"].to_numpy()
+    step = int(np.median(np.diff(frames))) if len(frames) > 1 else 1
+    fs = fps / step
     found = float(raw["found"].mean()) if len(raw) else 0.0
     if found == 0:
         raise AnalysisError("No se ha detectado a ninguna persona en el vídeo.")
@@ -154,7 +184,7 @@ def run_analysis(
     if cfg.metrics.height_cm and not scale.stature_torso:
         warnings.append("No se pudo estimar la estatura en píxeles (tobillos o nariz poco visibles): sin valores en cm.")
     if cfg.metrics.view != "side":
-        warnings.append("Vista frontal: los ángulos de codo y rodilla son proyecciones 2D y no son fiables.")
+        warnings.append("Vista declarada no lateral: los ángulos de codo y rodilla son proyecciones 2D poco fiables.")
     ang = compute_angles(smooth, side, scale, fs, cfg.signals)
     _write_table(ang, sdir / "angles", write_csv)
 
@@ -197,9 +227,9 @@ def run_analysis(
         "shotlab_version": __version__,
         "player": player,
         "player_height_cm": cfg.metrics.height_cm,
-        "recorded_at": when.isoformat(),
+        "recorded_at": recorded_at,
         "analyzed_at": datetime.now().isoformat(timespec="seconds"),
-        "video": video.name,
+        "video": video_name,
         "camera": camera,
         "view": cfg.metrics.view,
         "view_estimated": view_est["view"],
@@ -223,12 +253,49 @@ def run_analysis(
             "tiempos": "segundos",
         },
         "warnings": warnings,
+        "base_warnings": base_warnings,
         "shots": [s.to_dict() for s in shots],
         "config": cfg.to_dict(),
     }
     write_json(sdir / "analysis.json", analysis)
     print_summary(shots, warnings, fps)
     return sdir
+
+
+def reanalyze_session(sdir: Path, cfg_overrides: list[str], config_file: Path | None = None,
+                      write_csv: bool = False, **direct: object) -> Path:
+    """Repite las etapas 3-6 de una sesión con otros umbrales, reutilizando los keypoints guardados.
+
+    Parte de la configuración por defecto, conserva los datos de la sesión (jugador,
+    estatura, vista, mano forzada, cámara) y aplica después --config y --set.
+    """
+    from shotlab.config import apply_overrides, load_toml, set_value
+
+    sdir = Path(sdir)
+    for f in ("keypoints_raw.parquet", "video_meta.json", "session.json", "analysis.json"):
+        if not (sdir / f).is_file():
+            raise AnalysisError(f"{sdir} no parece una sesión completa: falta {f}")
+    session = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
+    prev = json.loads((sdir / "analysis.json").read_text(encoding="utf-8"))
+    vmeta = json.loads((sdir / "video_meta.json").read_text(encoding="utf-8"))
+    cfg = Config()
+    cfg.metrics.height_cm = session.get("player_height_cm")
+    cfg.metrics.view = session.get("view", cfg.metrics.view)
+    if (prev.get("hand") or {}).get("source") == "parametro":
+        cfg.metrics.hand = prev["hand"]["side"]
+    if config_file is not None:
+        load_toml(cfg, config_file)
+    for key, value in direct.items():
+        if value is not None:
+            set_value(cfg, key.replace("__", "."), value)
+    apply_overrides(cfg, cfg_overrides)
+    raw = pd.read_parquet(sdir / "keypoints_raw.parquet")
+    say(f"Reanalizando {sdir} con los keypoints guardados ({len(raw)} frames)…")
+    return analyze_keypoints(
+        sdir, raw, vmeta, cfg, player=session["player"], recorded_at=session.get("recorded_at", ""),
+        video_name=session.get("video", ""), camera=session.get("camera", "cam1"), write_csv=write_csv,
+        warnings=prev.get("base_warnings", vmeta.get("warnings", [])), has_audio=bool(session.get("has_audio")),
+    )
 
 
 def _refine_releases(norm_path, shots: list[Shot], raw, scale, side, fps, fs, width, n_frames, cfg: Config):
