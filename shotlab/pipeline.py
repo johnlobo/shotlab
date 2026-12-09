@@ -266,6 +266,13 @@ def analyze_keypoints(
     say("Informe y gráficas…")
     report = write_report(sdir, analysis, ang, cfg, write_json)
     print_observations(report)
+    if cfg.storage.enabled:
+        from shotlab.storage import save_session_dir
+
+        try:
+            save_session_dir(cfg.storage.db_path, sdir)
+        except Exception as e:  # la base de datos es un volcado: no debe perder el análisis
+            say(f"  ⚠ No se pudo guardar en {cfg.storage.db_path}: {e} (se puede rehacer con 'db sync')")
     if cfg.render.enabled:
         from shotlab.render import render_overlay
 

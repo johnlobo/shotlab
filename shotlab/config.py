@@ -183,6 +183,13 @@ class RenderConfig:
 
 
 @dataclass
+class StorageConfig:
+    enabled: bool = True
+    """Volcar cada sesión analizada a SQLite al terminar (si falla, el análisis no se pierde)."""
+    db_path: str = "data/shotlab.db"
+
+
+@dataclass
 class Config:
     video: VideoConfig = field(default_factory=VideoConfig)
     pose: PoseConfig = field(default_factory=PoseConfig)
@@ -191,6 +198,7 @@ class Config:
     phases: PhaseConfig = field(default_factory=PhaseConfig)
     reference: ReferenceConfig = field(default_factory=ReferenceConfig)
     render: RenderConfig = field(default_factory=RenderConfig)
+    storage: StorageConfig = field(default_factory=StorageConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)

@@ -121,6 +121,73 @@ def reanalyze(
     typer.echo(f"\nResultados actualizados en: {sdir}")
 
 
+db_app = typer.Typer(help="Base de datos SQLite (historial de jugadores, sesiones y tiros).", no_args_is_help=True)
+app.add_typer(db_app, name="db")
+
+
+@db_app.command("sync")
+def db_sync(
+    dir: Path = typer.Option(Path("data/out"), "--dir", help="Carpeta de resultados."),
+    db: Path = typer.Option(Path("data/shotlab.db"), "--db", help="Fichero SQLite."),
+) -> None:
+    """Reconstruye la base de datos desde las carpetas de sesión (importa y elimina las borradas)."""
+    from shotlab.storage import sync
+
+    r = sync(db, dir)
+    typer.echo(f"Sesiones importadas: {r['importadas']} · eliminadas (sin carpeta): {r['eliminadas']} → {db}")
+
+
+@app.command()
+def players(db: Path = typer.Option(Path("data/shotlab.db"), "--db", help="Fichero SQLite.")) -> None:
+    """Lista los jugadores con su nº de sesiones y tiros válidos."""
+    from shotlab.storage import players as list_players
+
+    rows = list_players(db)
+    if not rows:
+        typer.echo("No hay jugadores. Analiza un vídeo o ejecuta 'python -m shotlab db sync'.")
+        return
+    typer.echo(f"{'Jugador':<16} {'sesiones':>8} {'tiros':>6}  {'última estatura':>15}  última sesión")
+    for r in rows:
+        h = f"{r['last_height_cm']:.0f} cm" if r["last_height_cm"] else "—"
+        typer.echo(f"{r['name']:<16} {r['sessions']:>8} {r['shots']:>6}  {h:>15}  {(r['last'] or '')[:10]}")
+
+
+@app.command()
+def history(
+    player: str = typer.Option(..., "--player", "-p", help="Nombre del jugador."),
+    metric: list[str] = typer.Option([], "--metric", "-m", help="Métrica(s) a mostrar (por defecto, las principales)."),
+    db: Path = typer.Option(Path("data/shotlab.db"), "--db", help="Fichero SQLite."),
+) -> None:
+    """Evolución de un jugador: media y consistencia (DE) de cada métrica por sesión."""
+    from shotlab.report import METRIC_BY_KEY, METRICS
+    from shotlab.storage import history as get_history
+
+    keys = metric or [m.key for m in METRICS]
+    rows = get_history(db, player, keys)
+    if not rows:
+        typer.echo(f"Sin datos para {player!r}.")
+        return
+    sessions: dict[str, dict] = {}
+    for r in rows:
+        sessions.setdefault(r["session_dir"], {"r": r, "m": {}})["m"][r["key"]] = r
+    for key in keys:
+        md = METRIC_BY_KEY.get(key)
+        label = md.label if md else key
+        nd = md.nd if md else 2
+        unit = md.unit if md else ""
+        typer.echo(f"\n{label} ({unit})")
+        typer.echo(f"  {'fecha':<10}  {'vista':<9} {'n':>2}  {'media':>8}  {'DE':>7}")
+        for sdir, info in sessions.items():
+            r = info["m"].get(key)
+            if r is None:
+                continue
+            sd = "—" if r["sd"] is None else f"{r['sd']:.{nd + 1}f}"
+            mark = " ≈" if r["n_approx"] else ""
+            typer.echo(f"  {(info['r']['recorded_at'] or '')[:10]:<10}  {info['r']['view_estimated'] or '?':<9}"
+                       f" {r['n']:>2}  {r['mean']:>8.{nd}f}  {sd:>7}{mark}")
+    typer.echo("\n≈ = ángulo medido en vista no lateral (aproximado). DE = desviación entre tiros de la sesión.")
+
+
 @app.command("config")
 def show_config(
     config_file: Optional[Path] = typer.Option(None, "--config", exists=True),

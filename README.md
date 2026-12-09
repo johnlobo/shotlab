@@ -10,7 +10,7 @@ Todo el procesado se hace **en este servidor**, en CPU y por lotes. Los vídeos 
 |---|---|---|
 | 1 | Normalización, pose, suavizado, ángulos, tiros, fases y release | **Hecho, pendiente de validar con vídeo real** |
 | 1 | Informe con valoración y gráficas, vídeo con esqueleto | Hecho (rangos orientativos, a ajustar con vídeo lateral) |
-| 1 | SQLite | Pendiente |
+| 1 | SQLite (historial por jugador) | Hecho |
 | 1 | Visor web de solo lectura | Hecho |
 | 2 | Balón y aro, ángulo de salida, anotado o fallado | Diseño preparado (campos en `Shot`) |
 | 3 | Varias cámaras, sincronización por audio y release | Diseño preparado (`camera`, `audio.wav`) |
@@ -131,6 +131,21 @@ Cada métrica se compara con un **rango orientativo** (sección `[reference]` de
 
 - **Vista estimada**: se calcula a partir de la anchura de hombros relativa al torso. De frente es ≈0,8; de lado, cercana a 0. Con eso se estima cuánto está girado el jugador respecto a la cámara (90° = lateral) y se avisa si no coincide con `--view`. Se guarda en `analysis.json` (`view_estimate`) para la sesión y para cada tiro.
 - **Escorzo**: un ángulo de codo, rodilla o cadera solo se da si sus segmentos están a menos de 45° del plano de la imagen (`metrics.max_out_of_plane_deg`). Para comprobarlo, se compara la longitud proyectada de cada segmento con su longitud de referencia en el clip, ambas relativas al torso del mismo frame. Así no influyen ni el zoom ni la distancia. Si el segmento sale demasiado corto, la métrica queda en `null` y el tiro lleva un aviso. Es preferible no dar un dato a dar un 19° que no es real.
+
+## Historial (SQLite)
+
+Cada análisis se vuelca al final a `data/shotlab.db`, con jugadores, estatura por fecha, sesiones, tiros y métricas. Si el volcado falla, el análisis no se pierde: la fuente de verdad son las carpetas de sesión.
+
+```bash
+python -m shotlab players                         # jugadores, nº de sesiones y tiros válidos, última estatura
+python -m shotlab history -p Martin               # evolución por sesión: media y DE de cada métrica
+python -m shotlab history -p Martin -m elbow_at_release_deg -m load_to_release_s
+python -m shotlab db sync                         # reconstruye la BD desde data/out (y quita sesiones borradas)
+```
+
+- Solo cuentan los tiros con confianza suficiente.
+- Los ángulos medidos en vista no lateral se marcan con `≈`.
+- Las métricas se guardan en formato largo (tiro, clave, valor, valoración), así que las de fases futuras se añaden sin cambiar el esquema.
 
 ## Copiar vídeos al servidor
 

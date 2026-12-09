@@ -51,6 +51,7 @@ def test_end_to_end_with_refinement(tmp_path, monkeypatch):
                     "-c:a", "aac", "-shortest", str(video)], check=True)
     cfg = Config()
     cfg.metrics.height_cm = 150
+    cfg.storage.db_path = str(tmp_path / "shotlab.db")
     sdir = run_analysis(video, "Ána Pérez", tmp_path / "out", cfg, write_csv=True)
 
     assert sdir.name.startswith("ana-perez_")
@@ -72,15 +73,20 @@ def test_end_to_end_with_refinement(tmp_path, monkeypatch):
     raw = pd.read_parquet(sdir / "keypoints_raw.parquet")
     assert (raw["frame"] % 4 == 0).all()
     assert json.loads((sdir / "session.json").read_text())["player_height_cm"] == 150
+    from shotlab.storage import history
+
+    h = history(tmp_path / "shotlab.db", "Ána Pérez", ["elbow_at_release_deg"])
+    assert len(h) == 1 and h[0]["n"] == 2
 
     # reanalyze: otros umbrales sin recalcular la pose de todo el vídeo
     from shotlab.pipeline import reanalyze_session
 
-    reanalyze_session(sdir, ["phases.min_wrist_speed=1000", "render.enabled=false"])
+    reanalyze_session(sdir, ["phases.min_wrist_speed=1000", "render.enabled=false",
+                             f"storage.db_path={tmp_path / 'shotlab.db'}"])
     a2 = json.loads((sdir / "analysis.json").read_text())
     assert a2["shots"] == [] and a2["config"]["phases"]["min_wrist_speed"] == 1000
     assert a2["session"]["player_height_cm"] == 150  # se conservan los datos de la sesión
     assert any("fps" in w or "release" in w for w in a2["base_warnings"]) or a2["base_warnings"] == []
-    reanalyze_session(sdir, [])
+    reanalyze_session(sdir, [f"storage.db_path={tmp_path / 'shotlab.db'}"])
     a3 = json.loads((sdir / "analysis.json").read_text())
     assert len(a3["shots"]) == 2 and a3["shots"][0]["release_refined"]
