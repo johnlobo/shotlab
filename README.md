@@ -12,7 +12,7 @@ Todo el procesado se hace **en este servidor**, en CPU y por lotes. Los vídeos 
 | 1 | Informe con valoración y gráficas, vídeo con esqueleto | Hecho (rangos orientativos, a ajustar con vídeo lateral) |
 | 1 | SQLite (historial por jugador) | Hecho |
 | 1 | Visor web de solo lectura | Hecho |
-| 2 | Balón y aro, ángulo de salida, anotado o fallado | Diseño preparado (campos en `Shot`) |
+| 2 | Balón (YOLO), release por separación del balón, ángulo y velocidad de salida, acierto | Hecho (pendiente de validar con vídeo lateral y trípode) |
 | 3 | Varias cámaras, sincronización por audio y release | Diseño preparado (`camera`, `audio.wav`) |
 | 4 | Web con perfiles, historial y evolución | — |
 
@@ -131,6 +131,37 @@ Cada métrica se compara con un **rango orientativo** (sección `[reference]` de
 
 - **Vista estimada**: se calcula a partir de la anchura de hombros relativa al torso. De frente es ≈0,8; de lado, cercana a 0. Con eso se estima cuánto está girado el jugador respecto a la cámara (90° = lateral) y se avisa si no coincide con `--view`. Se guarda en `analysis.json` (`view_estimate`) para la sesión y para cada tiro.
 - **Escorzo**: un ángulo de codo, rodilla o cadera solo se da si sus segmentos están a menos de 45° del plano de la imagen (`metrics.max_out_of_plane_deg`). Para comprobarlo, se compara la longitud proyectada de cada segmento con su longitud de referencia en el clip, ambas relativas al torso del mismo frame. Así no influyen ni el zoom ni la distancia. Si el segmento sale demasiado corto, la métrica queda en `null` y el tiro lleva un aviso. Es preferible no dar un dato a dar un 19° que no es real.
+
+## Fase 2: balón, ángulo de salida y acierto
+
+Necesita las dependencias opcionales, que ya están instaladas en este VPS:
+
+```bash
+.venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu   # PyTorch solo CPU
+.venv/bin/pip install -e '.[ball]'
+```
+
+- **Detección**: YOLO11n preentrenado (COCO «sports ball»).
+  - Solo se busca el balón entre 0,25 s antes y 1,8 s después de cada release, a 60 fps como máximo. Tarda unos 0,1 s por fotograma en este VPS.
+  - Las detecciones se guardan en `ball_detections.parquet`, así que `reanalyze` no repite YOLO.
+- **Release por el balón**: es el instante en que el centro del balón se separa más de 2 radios de la muñeca.
+  - Es más preciso que el criterio del codo. En los primeros vídeos reales, el del codo llegaba unos 60 ms tarde.
+  - El release del cuerpo se conserva en `ball.release_body`.
+- **Ángulo y velocidad de salida**: salen de ajustar una parábola al vuelo libre durante los primeros 0,45 s.
+  - La escala métrica se obtiene de la gravedad: la curvatura en px/s² frente a 9,81 m/s².
+  - Para ajustar hacen falta al menos 4 puntos. Si el balón sale enseguida del encuadre, no hay ángulo.
+  - Solo es fiable en **vista lateral**.
+- **Acierto**: el aro se marca a mano, una vez por vídeo, porque la cámara está fija:
+  ```bash
+  python -m shotlab hoop-grid data/out/<sesión>          # genera plots/0_marcar_aro.png con cuadrícula
+  # en el visor: lee el centro (x, y) y el diámetro del aro en píxeles
+  python -m shotlab reanalyze data/out/<sesión> --hoop 512,180,60
+  ```
+  - Cuenta como dentro un cruce del balón hacia abajo por el plano del aro, dentro de él y sin rebote hacia arriba. Si el balón no se ve, el resultado queda en «?».
+  - Se puede corregir o indicar a mano por tiro: `--made 1,0,?,1`. Lo manual manda sobre lo automático.
+  - En vista lateral, un tiro que pasa por delante o por detrás del aro a la misma altura se confunde con un acierto. Para el acierto es mejor una cámara que vea el aro de frente o desde detrás (fase 3).
+
+**Encuadre para la fase 2**: el balón tiene que verse **durante su vuelo**, al menos hasta que empieza a bajar, y, para el acierto, también el aro. Abre más el plano que para la fase 1 o usa una segunda cámara.
 
 ## Historial (SQLite)
 

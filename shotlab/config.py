@@ -207,6 +207,12 @@ class BallConfig:
     fit_window_s: float = 0.45
     """Tramo tras el release usado para ajustar la parábola (vuelo libre)."""
     min_fit_points: int = 4
+    release_from_ball: bool = True
+    """Usar la separación balón-muñeca como instante del release cuando el balón se ve (más preciso que el codo)."""
+    release_sep_radii: float = 2.0
+    """El balón se considera fuera de la mano cuando su centro está a más de estos radios de la muñeca."""
+    release_search_s: float = 0.25
+    """El cruce debe estar a menos de esto del release estimado por el cuerpo."""
     made_tolerance: float = 0.85
     """Fracción del radio del aro dentro de la cual un cruce cuenta como dentro."""
     max_cross_gap_s: float = 0.25

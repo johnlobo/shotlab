@@ -277,6 +277,29 @@ def fit_trajectory(track: list[BallDet], release_t: float, cfg: BallConfig) -> T
     )
 
 
+def ball_release_time(track: list[BallDet], wrist_t: np.ndarray, wrist_x: np.ndarray, wrist_y: np.ndarray,
+                      coarse_release_t: float, cfg: BallConfig) -> float | None:
+    """Instante en que el balón se separa de la mano: el centro supera `release_sep_radii` radios de la muñeca.
+
+    Con el balón en la mano su centro está a ~1-1.5 radios de la muñeca. Se interpola
+    entre detecciones consecutivas. Devuelve None si no hay un cruce claro cerca del
+    release estimado por el cuerpo.
+    """
+    pts = [p for p in track if abs(p.t - coarse_release_t) <= cfg.release_search_s]
+    if len(pts) < 2:
+        return None
+    sep = []
+    for p in pts:
+        wx = float(np.interp(p.t, wrist_t, wrist_x))
+        wy = float(np.interp(p.t, wrist_t, wrist_y))
+        sep.append(np.hypot(p.x - wx, p.y - wy) / max(p.r, 1.0))
+    thr = cfg.release_sep_radii
+    for (a, sa), (b, sb) in zip(zip(pts, sep), zip(pts[1:], sep[1:])):
+        if sa < thr <= sb and b.t - a.t <= cfg.max_track_gap_s:
+            return a.t + (thr - sa) / (sb - sa) * (b.t - a.t)
+    return None
+
+
 # ---------------------------------------------------------------------------------------
 # Acierto
 # ---------------------------------------------------------------------------------------

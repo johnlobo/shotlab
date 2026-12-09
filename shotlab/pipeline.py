@@ -220,10 +220,7 @@ def analyze_keypoints(
             f"rodilla en 2D tienen error por escorzo; los que no son fiables se omiten."
         )
 
-    for s in shots:
-        s.metrics = shot_metrics(ang, s, scale, release_windows.get(s.index), cfg.metrics.min_reliable_frac)
-
-    # Fase 2: balón, ángulo de salida y acierto
+    # Fase 2: balón (afina el release), ángulo de salida y acierto
     if shots and cfg.ball.enabled:
         say("Balón: detección, trayectoria y acierto…")
         try:
@@ -232,6 +229,11 @@ def analyze_keypoints(
             warnings.append(f"Balón no analizado: {e}")
             say(f"  ⚠ {e}")
     apply_manual_made(shots, cfg)
+
+    for s in shots:
+        ball_metrics = {k: v for k, v in s.metrics.items() if k.startswith("launch_")}
+        s.metrics = shot_metrics(ang, s, scale, release_windows.get(s.index), cfg.metrics.min_reliable_frac)
+        s.metrics.update(ball_metrics)
 
     session = {
         "shotlab_version": __version__,
@@ -309,8 +311,9 @@ def print_observations(report: dict) -> None:
 def ball_stage(sdir: Path, shots: list[Shot], smooth: pd.DataFrame, ang: pd.DataFrame, side: str, fps: float,
                n_frames: int, cfg: Config) -> None:
     """Detecta y sigue el balón en cada tiro; rellena ángulo/velocidad de salida y, con aro, el acierto."""
-    from shotlab.ball import (create_ball_detector, detect_in_frames, extend_with_parabola, fit_trajectory,
-                              judge_made, track_ball, window_frames)
+    from shotlab.ball import (ball_release_time, create_ball_detector, detect_in_frames, extend_with_parabola,
+                              fit_trajectory, judge_made, track_ball, window_frames)
+    from shotlab.models import Event
 
     bc = cfg.ball
     cache_path = sdir / "ball_detections.parquet"
@@ -334,6 +337,14 @@ def ball_stage(sdir: Path, shots: list[Shot], smooth: pd.DataFrame, ang: pd.Data
         torso = float(np.interp(s.release.t, ang["t"].to_numpy(float), ang["torso_px"].to_numpy(float)))
         win = dets[(dets["t"] >= s.release.t - bc.window_before_s) & (dets["t"] <= s.release.t + bc.window_after_s)]
         track = track_ball(win, s.release.t, (wx, wy), torso, bc)
+        release_body = s.release
+        if track and bc.release_from_ball:
+            t_sep = ball_release_time(track, t_s, smooth[f"{side}_wrist_x"].to_numpy(float),
+                                      smooth[f"{side}_wrist_y"].to_numpy(float), s.release.t, bc)
+            if t_sep is not None:
+                s.release = Event(frame=int(round(t_sep * fps)), t=float(t_sep), method="separacion_balon")
+                if s.release.t <= s.load_end.t:  # el fin de carga no puede ser posterior al release
+                    s.warnings.append("release por el balón anterior al fin de carga estimado")
         traj = fit_trajectory(track, s.release.t, bc) if track else None
         full = extend_with_parabola(track, win, traj, torso, bc) if traj else track
         s.ball = {
@@ -341,6 +352,8 @@ def ball_stage(sdir: Path, shots: list[Shot], smooth: pd.DataFrame, ang: pd.Data
             "n_points": len(full),
             "points": [[p.frame, round(p.t, 4), round(p.x, 1), round(p.y, 1), round(p.r, 1)] for p in full],
             "trajectory": traj.to_dict() if traj else None,
+            "release_body": {"t": release_body.t, "method": release_body.method},
+            "release_shift_ms": round(1000 * (s.release.t - release_body.t), 1),
         }
         if not track:
             s.warnings.append("balón no localizado junto a la mano en el release")

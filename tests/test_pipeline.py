@@ -60,13 +60,19 @@ class FakeBallDetector:
         dt = t - tr
         return x0 + vx * dt, y0 + vy * dt + 0.5 * self.g * dt**2
 
+    R = 12.0
+
     def detect(self, frame, frame_index=None):
         self.calls += 1
         t = frame_index / self.fps
         for tr in self.releases:
             if tr - 0.1 <= t <= tr + 1.8:
-                x, y = self.pos(tr, max(t, tr))
-                return [(x, y, 12.0, 0.6)]
+                if t < tr:  # en la mano: 1.3 radios por encima de la muñeca
+                    i = int(round(t * self.fps))
+                    x, y = self.df[f"{self.side}_wrist_x"].iat[i], self.df[f"{self.side}_wrist_y"].iat[i]
+                    return [(x, y - 1.3 * self.R, self.R, 0.6)]
+                x, y = self.pos(tr, t)
+                return [(x, y - 1.3 * self.R, self.R, 0.6)]
         return []
 
     def hoop_for(self, tr, dy=150.0):
@@ -75,7 +81,7 @@ class FakeBallDetector:
         xa, ya = self.pos(tr, t_apex)
         t_h = t_apex + np.sqrt(2 * dy / self.g)
         xh, yh = self.pos(tr, t_h)
-        return (float(xh), float(yh), 50.0)
+        return (float(xh), float(yh - 1.3 * self.R), 50.0)
 
 
 def test_end_to_end_with_refinement(tmp_path, monkeypatch):
@@ -110,8 +116,11 @@ def test_end_to_end_with_refinement(tmp_path, monkeypatch):
     assert len(a["shots"]) == 2
     for s, tr in zip(a["shots"], truth):
         assert s["release_refined"]
-        assert s["release"]["method"].endswith("@240fps")
-        assert abs(s["release"]["t"] - tr.release_t) <= 0.015
+        # El release sale de la separación balón-muñeca; el del cuerpo (afinado a 240 fps) queda de referencia
+        assert s["release"]["method"] == "separacion_balon"
+        assert s["ball"]["release_body"]["method"].endswith("@240fps")
+        assert abs(s["ball"]["release_body"]["t"] - tr.release_t) <= 0.015
+        assert abs(s["release"]["t"] - tr.release_t) <= 0.02  # +~12 ms: 0.7 radios de recorrido
         assert s["metrics"]["release_height_cm"] is not None
         assert s["phases"]["subida"]["duration"] > 0
     # Fase 2: ángulo de salida, acierto con el aro marcado y caché de detecciones
