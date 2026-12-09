@@ -26,7 +26,8 @@ jobs:
         run: |
           IMAGE=ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           TAG=${{ github.event.release.tag_name }}
-          docker build --label org.opencontainers.image.version=$TAG -t $IMAGE:$TAG -t $IMAGE:latest .
+          docker build --label org.opencontainers.image.version=$TAG \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} -t $IMAGE:$TAG -t $IMAGE:latest .
           docker push $IMAGE:$TAG
           docker push $IMAGE:latest
 

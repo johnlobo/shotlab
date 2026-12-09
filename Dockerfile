@@ -1,5 +1,6 @@
 # Imagen de ShotLab: el visor web (CMD) y, con otro comando, el CLI de análisis.
 FROM python:3.12-slim-bookworm
+LABEL org.opencontainers.image.source="https://github.com/johnlobo/shotlab"
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg libgl1 libglib2.0-0 \
