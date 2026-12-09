@@ -176,10 +176,11 @@ def render_overlay(
             if shot is not None:
                 band = int(round(44 * s))
                 overlay = frame.copy()
-                cv2.rectangle(overlay, (0, 0), (width, band), PHASE_COLORS[phase], -1)
+                dudoso = shot.get("included") is False
+                cv2.rectangle(overlay, (0, 0), (width, band), GREY if dudoso else PHASE_COLORS[phase], -1)
                 frame[:] = cv2.addWeighted(overlay, 0.75, frame, 0.25, 0)
-                _text(frame, f"TIRO {shot['index']}  {phase}", (int(12 * s), int(31 * s)), 0.9 * s, WHITE,
-                      max(2, fthick))
+                _text(frame, f"TIRO {shot['index']}{' (DUDOSO)' if dudoso else ''}  {phase}",
+                      (int(12 * s), int(31 * s)), 0.9 * s, WHITE, max(2, fthick))
                 if 0 <= t - shot["release"]["t"] <= flash:
                     pw = p(f"{side}_wrist")
                     if pw:

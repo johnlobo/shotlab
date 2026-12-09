@@ -31,7 +31,7 @@ const OBS_LABEL = { ok: "Bien", warn: "Atención", bad: "A mejorar", info: "Info
 
 function statusCell(v, nd, unit, st, dim, bold) {
   const s = STATUS[st] || null;
-  const txt = v === null || v === undefined || !isFinite(v) ? "—" : Number(v).toFixed(nd) + unit;
+  const txt = v === null || v === undefined || !isFinite(v) ? "—" : fmt(v, nd) + unit;
   const cls = [bold ? "stat" : "", dim ? "lowconf" : ""].filter(Boolean).join(" ") || null;
   return el("td", { class: cls, title: s ? s.label : null },
     txt, s && s.icon && st !== "na" ? el("span", { class: "st st-" + st, "aria-label": s.label }, s.icon) : null);
@@ -68,7 +68,7 @@ function fmtDate(iso) {
 }
 
 function fmt(v, nd) {
-  return v === null || v === undefined || !isFinite(v) ? "—" : Number(v).toFixed(nd);
+  return v === null || v === undefined || !isFinite(v) ? "—" : Number(v).toFixed(nd).replace(".", ",");
 }
 
 function meanSd(vals) {
@@ -156,8 +156,11 @@ async function renderSession(id) {
   }
 
   if (d.warnings && d.warnings.length) {
-    parts.push(el("div", { class: "warn" }, el("strong", {}, "Avisos"),
-      el("ul", {}, d.warnings.map((w) => el("li", {}, w)))));
+    const list = el("ul", {}, d.warnings.map((w) => el("li", {}, w)));
+    // Con resumen, los avisos técnicos van plegados (el resumen ya los explica)
+    parts.push(d.observations && d.observations.length
+      ? el("details", { class: "warn" }, el("summary", {}, `Avisos técnicos del vídeo (${d.warnings.length})`), list)
+      : el("div", { class: "warn" }, el("strong", {}, "Avisos"), list));
   }
 
   const shots = d.shots || [];

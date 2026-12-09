@@ -9,7 +9,8 @@ Todo el procesado se hace **en este servidor**, en CPU y por lotes. Los vídeos 
 | Fase | Contenido | Estado |
 |---|---|---|
 | 1 | Normalización, pose, suavizado, ángulos, tiros, fases y release | **Hecho, pendiente de validar con vídeo real** |
-| 1 | Informe con gráficas, vídeo con esqueleto y SQLite | Pendiente: se hará tras ajustar los umbrales con vídeo real |
+| 1 | Informe con valoración y gráficas, vídeo con esqueleto | Hecho (rangos orientativos, a ajustar con vídeo lateral) |
+| 1 | SQLite | Pendiente |
 | 1 | Visor web de solo lectura | Hecho |
 | 2 | Balón y aro, ángulo de salida, anotado o fallado | Diseño preparado (campos en `Shot`) |
 | 3 | Varias cámaras, sincronización por audio y release | Diseño preparado (`camera`, `audio.wav`) |
@@ -85,6 +86,9 @@ Cada análisis crea su propia carpeta: `data/out/<jugador>_<fecha-grabación>_<v
 | `release_windows.parquet` | Señales a fps completo alrededor de cada release |
 | `session.json` | Jugador, estatura en esa fecha, fecha, cámara, vista y nº de tiros |
 | `analysis.json` | Tiros con sus fases, release, métricas, confianza y avisos, más la configuración usada |
+| `report.json` | Lo anterior, más la valoración de cada métrica, la consistencia entre tiros y un resumen en frases |
+| `overlay.mp4` | Vídeo con el esqueleto (brazo de tiro en naranja), ángulos, fase actual, aviso de RELEASE y línea de tiempo |
+| `plots/*.png` | Ángulos de todos los tiros alineados en el release, y valores tiro a tiro con su rango orientativo |
 
 ### Unidades
 
@@ -101,6 +105,27 @@ Cada análisis crea su propia carpeta: `data/out/<jugador>_<fecha-grabación>_<v
 5. **Follow-through**: desde el release hasta que la muñeca baja del hombro.
 
 Cada tiro lleva una `confidence` entre 0 y 1 y una lista de `warnings`, por ejemplo por oclusiones o porque se ha tenido que usar un método alternativo.
+
+### Valoración: qué está bien o mal
+
+Cada métrica se compara con un **rango orientativo** (sección `[reference]` de la configuración; se puede cambiar con `--set reference.knee_flexion_deg=20,60`):
+
+| Símbolo | Significado |
+|---|---|
+| ✓ | dentro del rango orientativo |
+| ~ | fuera, pero cerca del límite (`reference.near_margin`) |
+| ✗ | fuera del rango |
+| ≈ | ángulo medido en una vista no lateral: se muestra pero no se valora |
+| — | no medible (escorzo u oclusión) |
+
+- Rangos por defecto:
+  - codo en el release: 160–180°;
+  - codo en el *set point*: 55–100°;
+  - flexión de rodillas: 25–70°;
+  - tronco en el release: −10° a 15°.
+- Son referencias generales, **no normas**: dependen de la edad, la distancia y el tipo de tiro. Ajústalas a cada jugador.
+- La **consistencia** entre tiros (desviación estándar) se valora como buena, aceptable o irregular, con umbrales `reference.sd_*`. Suele ser el indicador más útil.
+- Los tiros con confianza menor que `reference.min_shot_confidence` (0,5) se muestran como «dudosos», pero no cuentan en las medias.
 
 ### Fiabilidad 2D: vista y escorzo
 
@@ -143,7 +168,7 @@ rsync -avP ~/Videos/tiros/ usuario@mi-vps:/config/workspace/ShootLab/data/videos
 python -m shotlab serve --dir data/out --port 8090
 ```
 
-- Muestra la lista de sesiones (jugador, fecha y vídeo). Al abrir una sesión, aparecen el vídeo (`overlay.mp4` o, mientras no exista, `normalized.mp4`), con avance frame a frame y cámara lenta; la tabla de métricas por tiro con media y desviación estándar; y las gráficas PNG, cuando existan. Pulsando `#n` se salta a ese tiro en el vídeo.
+- Muestra la lista de sesiones (jugador, fecha y vídeo). Al abrir una sesión, aparecen el **resumen** con lo que está bien y lo que hay que mejorar, el vídeo con el esqueleto (`overlay.mp4`), con avance frame a frame y cámara lenta, la tabla de métricas con la valoración de cada tiro (✓ ~ ✗ ≈ —), la media y la consistencia, y las gráficas. Pulsando `#n` se salta a ese tiro en el vídeo.
 - Pensado para verse en el móvil. No puede escribir ni borrar nada.
 - **Seguridad**:
   - Por defecto solo escucha en `127.0.0.1`.
