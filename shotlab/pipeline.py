@@ -259,7 +259,32 @@ def analyze_keypoints(
     }
     write_json(sdir / "analysis.json", analysis)
     print_summary(shots, warnings, fps)
+
+    # Informe (valoración, consistencia, gráficas) y vídeo con esqueleto
+    from shotlab.report import write_report
+
+    say("Informe y gráficas…")
+    report = write_report(sdir, analysis, ang, cfg, write_json)
+    print_observations(report)
+    if cfg.render.enabled:
+        from shotlab.render import render_overlay
+
+        say("Vídeo con esqueleto (overlay.mp4)…")
+        try:
+            render_overlay(sdir, smooth, ang, report["shots"], side, fps, n_frames, width,
+                           int(vmeta["normalized"]["height"]), cfg)
+        except Exception as e:  # el vídeo es un extra: no debe perder el análisis
+            say(f"  ⚠ No se pudo generar overlay.mp4: {e}")
     return sdir
+
+
+def print_observations(report: dict) -> None:
+    icons = {"ok": "✓", "warn": "!", "bad": "✗", "info": "·"}
+    obs = report.get("observations") or []
+    if obs:
+        say("\nResumen:")
+        for o in obs:
+            say(f"  {icons.get(o['level'], '·')} {o['text']}")
 
 
 def reanalyze_session(sdir: Path, cfg_overrides: list[str], config_file: Path | None = None,

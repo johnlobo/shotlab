@@ -88,3 +88,28 @@ td.stat { font-weight: 600; }
   th, td { padding: .4rem .45rem; font-size: .85rem; }
   .plots { grid-template-columns: 1fr; }
 }
+
+/* Estados (siempre con símbolo + texto en title/leyenda, nunca solo color) */
+:root { --good: #0aac23; --warning: #b77f00; --serious: #d0602a; --critical: #dc3c3d; }
+@media (prefers-color-scheme: dark) { :root { --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #eb6263; } }
+.st { display: inline-block; min-width: 1.1em; margin-left: .3em; font-weight: 700; text-align: center; }
+.st-ok { color: var(--good); }
+.st-near { color: var(--warning); }
+.st-out { color: var(--critical); }
+.st-approx { color: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; list-style: none; padding: 0; margin: .6rem 0 0; color: var(--muted); }
+.rating { font-weight: 400; font-size: .8em; color: var(--muted); }
+.rating-irregular { color: var(--critical); }
+.rating-buena { color: var(--good); }
+
+.summary { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .2rem 1rem .6rem; margin: .8rem 0; }
+.summary h2 { margin-top: .6rem; }
+.obs { list-style: none; padding: 0; margin: 0; display: grid; gap: .45rem; }
+.obs li { display: grid; grid-template-columns: 1.4em 1fr; align-items: start; font-size: .95rem; }
+.obs-icon { font-weight: 700; text-align: center; }
+.obs-ok .obs-icon { color: var(--good); }
+.obs-warn .obs-icon { color: var(--warning); }
+.obs-bad .obs-icon { color: var(--critical); }
+.obs-info .obs-icon { color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+details.warn summary { cursor: pointer; font-weight: 600; }

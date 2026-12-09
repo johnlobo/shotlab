@@ -185,11 +185,16 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
                     "confidence": s.get("confidence"),
                     "warnings": s.get("warnings", []),
                     "metrics": s.get("metrics", {}),
+                    "assessment": s.get("assessment", {}),
+                    "included": s.get("included", True),
                     "phases": s.get("phases", {}),
                 }
                 for s in data.get("shots", [])
             ],
             "consistency": data.get("consistency"),
+            "observations": data.get("observations", []),
+            "metric_defs": data.get("metric_defs"),
+            "view_estimate": data.get("view_estimate"),
             "plots": [f"/media/{sid}/plots/{p}" for p in plots],
         })
 

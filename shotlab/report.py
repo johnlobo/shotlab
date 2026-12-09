@@ -1,0 +1,374 @@
+"""Informe: valoración de métricas, consistencia entre tiros, resumen en frases y gráficas PNG.
+
+Estados de una métrica (se muestran con símbolo + texto, nunca solo con color):
+- ok      ✓ dentro del rango orientativo
+- near    ~ fuera, pero a menos de `reference.near_margin`
+- out     ✗ fuera del rango
+- na      — no medible (escorzo/oclusión) o sin dato
+- info    sin rango de referencia (solo cuenta su consistencia)
+- approx  ≈ ángulo medido en una vista no lateral: valor aproximado, sin veredicto
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from shotlab.config import Config, ReferenceConfig
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class MetricDef:
+    key: str
+    label: str
+    unit: str
+    nd: int
+    ref_field: str | None = None
+    sd_field: str | None = None
+    hint_low: str = ""
+    hint_high: str = ""
+
+
+METRICS: tuple[MetricDef, ...] = (
+    MetricDef("elbow_at_release_deg", "Codo en el release", "°", 0, "elbow_at_release_deg", "sd_elbow_at_release_deg",
+              hint_low="el brazo no llega a extenderse del todo al soltar"),
+    MetricDef("elbow_set_point_deg", "Codo en el set point", "°", 0, "elbow_set_point_deg", "sd_elbow_set_point_deg",
+              hint_low="codo muy cerrado al armar", hint_high="codo muy abierto al armar (empuja más que lanza)"),
+    MetricDef("knee_flexion_deg", "Flexión de rodillas", "°", 0, "knee_flexion_deg", "sd_knee_flexion_deg",
+              hint_low="usa poco las piernas: el tiro sale sobre todo del brazo",
+              hint_high="se hunde mucho: puede perder ritmo"),
+    MetricDef("trunk_lean_at_release_deg", "Tronco en el release", "°", 0, "trunk_lean_at_release_deg",
+              "sd_trunk_lean_at_release_deg", hint_low="se echa hacia atrás al soltar",
+              hint_high="se inclina hacia delante al soltar"),
+    MetricDef("release_height_rel_stature", "Altura del release", "× estatura", 2, None,
+              "sd_release_height_rel_stature"),
+    MetricDef("load_to_release_s", "Tiempo carga → release", "s", 2, None, "sd_load_to_release_s"),
+    MetricDef("rise_duration_s", "Duración de la subida", "s", 2, None, "sd_rise_duration_s"),
+)
+METRIC_BY_KEY = {m.key: m for m in METRICS}
+
+
+def _ref(cfg: ReferenceConfig, name: str | None) -> tuple[float, float] | None:
+    if not name:
+        return None
+    v = getattr(cfg, name, None)
+    if not v or len(v) < 2:
+        return None
+    return float(v[0]), float(v[1])
+
+
+def assess_value(value: float | None, ref: tuple[float, float] | None, margin: float) -> str:
+    if value is None or not np.isfinite(value):
+        return "na"
+    if ref is None:
+        return "info"
+    lo, hi = ref
+    if lo <= value <= hi:
+        return "ok"
+    if lo - margin <= value <= hi + margin:
+        return "near"
+    return "out"
+
+
+def consistency_rating(sd: float | None, thr: tuple[float, float] | None) -> str | None:
+    if sd is None or thr is None:
+        return None
+    good, ok = thr
+    if sd <= good:
+        return "buena"
+    if sd <= ok:
+        return "aceptable"
+    return "irregular"
+
+
+def _fmt(v: float | None, nd: int) -> str:
+    return "—" if v is None else f"{v:.{nd}f}".replace(".", ",")
+
+
+def build_report(analysis: dict[str, Any], cfg: Config) -> dict[str, Any]:
+    """Añade valoraciones, consistencia y observaciones a los datos de `analysis.json`."""
+    rc = cfg.reference
+    shots = analysis.get("shots", [])
+    for s in shots:
+        s["included"] = bool(s.get("confidence", 0) >= rc.min_shot_confidence)
+        s["assessment"] = {}
+        side_view = ((s.get("view_estimate") or {}).get("view") or "side") == "side"
+        for md in METRICS:
+            v = (s.get("metrics") or {}).get(md.key)
+            st = assess_value(v, _ref(rc, md.ref_field), rc.near_margin)
+            if not side_view and md.unit == "°" and st in ("ok", "near", "out"):
+                st = "approx"
+            s["assessment"][md.key] = st
+
+    included = [s for s in shots if s["included"]]
+    consistency: dict[str, Any] = {}
+    for md in METRICS:
+        vals = [s["metrics"].get(md.key) for s in included if s["metrics"].get(md.key) is not None]
+        mean = float(np.mean(vals)) if vals else None
+        sd = float(np.std(vals, ddof=1)) if len(vals) >= 2 else None
+        consistency[md.key] = {
+            "label": md.label,
+            "unit": md.unit,
+            "n": len(vals),
+            "mean": None if mean is None else round(mean, md.nd + 2),
+            "sd": None if sd is None else round(sd, md.nd + 2),
+            "rating": consistency_rating(sd, _ref(rc, md.sd_field)) if len(vals) >= 3 else None,
+            "reference": _ref(rc, md.ref_field),
+            "assessment_mean": ("approx" if any(s["assessment"][md.key] == "approx" for s in included)
+                                else assess_value(mean, _ref(rc, md.ref_field), rc.near_margin)),
+        }
+
+    report = dict(analysis)
+    report["consistency"] = consistency
+    report["metric_defs"] = [
+        {"key": md.key, "label": md.label, "unit": md.unit, "nd": md.nd, "reference": _ref(rc, md.ref_field)}
+        for md in METRICS
+    ]
+    report["observations"] = observations(analysis, shots, included, consistency, cfg)
+    return report
+
+
+def observations(analysis: dict, shots: list[dict], included: list[dict], consistency: dict,
+                 cfg: Config) -> list[dict[str, str]]:
+    """Frases de resumen, de más a menos importante. level: bad | warn | ok | info."""
+    rc = cfg.reference
+    out: list[dict[str, str]] = []
+    names = {"side": "lateral", "diagonal": "diagonal", "front": "frontal"}
+
+    if not shots:
+        out.append({"level": "warn", "text": "No se ha detectado ningún tiro en el vídeo."})
+        return out
+
+    excluded = len(shots) - len(included)
+    txt = f"{len(shots)} tiro{'s' if len(shots) != 1 else ''} detectado{'s' if len(shots) != 1 else ''}"
+    if excluded:
+        txt += (f"; {excluded} con confianza baja (< {rc.min_shot_confidence:.1f}) que no cuentan en medias "
+                f"ni consistencia")
+    out.append({"level": "info", "text": txt + "."})
+
+    ve = analysis.get("view_estimate") or {}
+    if ve.get("view") and ve["view"] != "side":
+        out.append({"level": "warn", "text":
+                    f"Vídeo en vista {names.get(ve['view'], ve['view'])} (jugador girado ~{ve.get('yaw_deg', 0):.0f}° "
+                    f"respecto a la cámara). Para medir bien codo y rodillas, graba de lado (90°)."})
+    fps = (analysis.get("session") or {}).get("fps")
+    if fps and fps < cfg.video.min_reliable_fps:
+        out.append({"level": "warn", "text":
+                    f"Vídeo a {fps:g} fps: los tiempos y el instante del release son aproximados (±{1000 / fps / 2:.0f} ms). "
+                    f"Graba a 60 fps o más."})
+
+    for md in METRICS:
+        c = consistency[md.key]
+        ref = c["reference"]
+        n_total = len(included)
+        if c["n"] == 0:
+            if ref is not None and n_total:
+                out.append({"level": "info", "text":
+                            f"{md.label}: no se puede medir en este vídeo (escorzo u oclusión)."})
+            continue
+        unit = "" if md.unit == "s" else (md.unit if md.unit.startswith("°") else f" {md.unit}")
+        mean_txt = f"{_fmt(c['mean'], md.nd)}{unit}" + (" s" if md.unit == "s" else "")
+        if ref is not None and any(s["assessment"][md.key] == "approx" for s in included):
+            lo, hi = ref
+            out.append({"level": "info", "text":
+                        f"{md.label}: {mean_txt} de media (aproximado: vista no lateral, sin valorar frente al "
+                        f"rango orientativo {_fmt(lo, 0)}–{_fmt(hi, 0)}{md.unit})."})
+        elif ref is not None:
+            statuses = [s["assessment"][md.key] for s in included if s["assessment"][md.key] != "na"]
+            n_ok = sum(st == "ok" for st in statuses)
+            lo, hi = ref
+            base = (f"{md.label}: {mean_txt} de media; {n_ok} de {len(statuses)} tiros en el rango orientativo "
+                    f"({_fmt(lo, 0)}–{_fmt(hi, 0)}{md.unit}).")
+            level = "ok" if n_ok == len(statuses) else ("warn" if n_ok >= len(statuses) / 2 else "bad")
+            if level != "ok" and c["mean"] is not None:
+                hint = md.hint_low if c["mean"] < lo else (md.hint_high if c["mean"] > hi else "")
+                if hint:
+                    base += f" Posible causa: {hint}."
+            out.append({"level": level, "text": base})
+        if c["rating"]:
+            sd_unit = md.unit if md.unit.startswith("°") else f" {md.unit}"
+            level = {"buena": "ok", "aceptable": "info", "irregular": "warn"}[c["rating"]]
+            out.append({"level": level, "text":
+                        f"Consistencia de {md.label.lower()}: {c['rating']} "
+                        f"(desviación entre tiros {_fmt(c['sd'], md.nd + 1)}{sd_unit})."})
+    order = {"bad": 0, "warn": 1, "ok": 2, "info": 3}
+    first = out[:1]
+    rest = sorted(out[1:], key=lambda o: order[o["level"]])
+    return first + rest
+
+
+# ----------------------------------------------------------------------------------------
+# Gráficas
+# ----------------------------------------------------------------------------------------
+
+TEXT = "#191919"
+TEXT_2 = "#666666"
+GRID = "#e6e6e6"
+SERIES = "#257de0"
+SHOT_LINE = "#a6a6a6"
+BAND = "#ececec"
+
+
+def _style(ax) -> None:
+    ax.grid(True, color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+    for sp in ("top", "right"):
+        ax.spines[sp].set_visible(False)
+    for sp in ("left", "bottom"):
+        ax.spines[sp].set_color("#bdbdbd")
+    ax.tick_params(colors=TEXT_2, labelsize=9)
+
+
+def plot_aligned(ang: pd.DataFrame, shots: list[dict], cfg: Config, path: Path) -> Path | None:
+    """Codo, rodilla y altura de la muñeca de cada tiro, alineados en el release (t = 0)."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    rc = cfg.reference
+    panels = [
+        ("elbow", "elbow_ok", "Codo de tiro (°)", _ref(rc, "elbow_at_release_deg")),
+        ("knee", "knee_ok", "Rodillas (°)", None),
+        ("wrist_h_floor_rel", None, "Altura de la muñeca (× estatura)", None),
+    ]
+    use = [s for s in shots if s.get("included", True)]
+    if not use:
+        return None
+    grid = np.linspace(-1.2, 0.6, 181)
+    fig, axes = plt.subplots(len(panels), 1, figsize=(7.5, 8.2), sharex=True, dpi=130)
+    fig.patch.set_facecolor("white")
+    starts = [s["start"]["t"] - s["release"]["t"] for s in use]
+    loads = [s["load_end"]["t"] - s["release"]["t"] for s in use]
+    t_all = ang["t"].to_numpy(float)
+    for ax, (col, ok_col, title, ref) in zip(axes, panels):
+        _style(ax)
+        if col not in ang:
+            continue
+        mean_stack = []
+        for s in use:
+            tr = s["release"]["t"]
+            v = ang[col].to_numpy(float)
+            ok = ang[ok_col].to_numpy(bool) if ok_col and ok_col in ang else np.ones(len(v), bool)
+            x = t_all - tr
+            m = (x >= grid[0] - 0.1) & (x <= grid[-1] + 0.1)
+            if m.sum() < 3:
+                continue
+            xs, vs, oks = x[m], v[m], ok[m]
+            reliable = np.where(oks, vs, np.nan)
+            unreliable = np.where(~oks, vs, np.nan)
+            ax.plot(xs, reliable, color=SHOT_LINE, linewidth=1.2, solid_capstyle="round")
+            ax.plot(xs, unreliable, color=SHOT_LINE, linewidth=1.0, linestyle=(0, (1, 2)), alpha=0.8)
+            mean_stack.append(np.interp(grid, xs, reliable, left=np.nan, right=np.nan))
+        if mean_stack:
+            with np.errstate(all="ignore"):
+                import warnings
+
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", category=RuntimeWarning)
+                    stack = np.vstack(mean_stack)
+                    mean = np.nanmean(stack, axis=0)
+                    need = max(1, int(np.ceil(0.67 * len(mean_stack))))
+                    mean[np.isfinite(stack).sum(axis=0) < need] = np.nan
+            ax.plot(grid, mean, color=SERIES, linewidth=2.2, solid_capstyle="round")
+        if ref is not None:
+            ax.fill_between([-0.12, 0.12], ref[0], ref[1], color="#d9d9d9", zorder=0, linewidth=0)
+            ax.annotate("rango orientativo\nen el release", xy=(0.12, (ref[0] + ref[1]) / 2),
+                        xytext=(0.2, ref[0] - 0.35 * (ref[1] - ref[0]) - 20), fontsize=8, color=TEXT_2,
+                        va="top", arrowprops={"arrowstyle": "-", "color": "#9e9e9e", "linewidth": 0.8})
+        ax.axvline(0, color=TEXT, linewidth=1.0)
+        ax.axvspan(float(np.median(starts)), float(np.median(loads)), color="#f5f5f5", zorder=0)
+        ax.set_title(title, loc="left", fontsize=11, color=TEXT, pad=6)
+    axes[0].text(0, 1.02, "release", transform=axes[0].get_xaxis_transform(), ha="center", va="bottom",
+                 fontsize=8, color=TEXT)
+    mid_load = (np.median(starts) + np.median(loads)) / 2
+    axes[0].text(mid_load, 1.02, "carga", transform=axes[0].get_xaxis_transform(), ha="center", va="bottom",
+                 fontsize=8, color=TEXT_2)
+    axes[-1].set_xlabel("Tiempo respecto al release (s)", fontsize=9, color=TEXT_2)
+    axes[-1].set_xlim(grid[0], grid[-1])
+    fig.suptitle("Cada línea gris es un tiro; la azul, la media. Punteado: ángulo en escorzo (no fiable).",
+                 fontsize=9, color=TEXT_2, x=0.02, ha="left", y=0.995)
+    fig.tight_layout(rect=(0, 0, 1, 0.98))
+    fig.savefig(path, facecolor="white")
+    plt.close(fig)
+    return path
+
+
+def plot_consistency(report: dict, cfg: Config, path: Path) -> Path | None:
+    """Valor de cada métrica tiro a tiro (una mini-gráfica por métrica) con su rango orientativo."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    shots = [s for s in report.get("shots", []) if s.get("included")]
+    mdefs = [md for md in METRICS if report["consistency"][md.key]["n"] >= 1]
+    if not shots or not mdefs:
+        return None
+    ncol = 2
+    nrow = int(np.ceil(len(mdefs) / ncol))
+    fig, axes = plt.subplots(nrow, ncol, figsize=(7.5, 2.3 * nrow), dpi=130, squeeze=False)
+    fig.patch.set_facecolor("white")
+    idx = [s["index"] for s in shots]
+    for ax, md in zip(axes.flat, mdefs):
+        _style(ax)
+        vals = [s["metrics"].get(md.key) for s in shots]
+        xs = [i for i, v in zip(idx, vals) if v is not None]
+        ys = [v for v in vals if v is not None]
+        ref = _ref(cfg.reference, md.ref_field)
+        if ref is not None:
+            ax.axhspan(ref[0], ref[1], color=BAND, zorder=0)
+        c = report["consistency"][md.key]
+        if c["mean"] is not None:
+            ax.axhline(c["mean"], color=SERIES, linewidth=1.2, linestyle="--")
+        ax.plot(xs, ys, linestyle="none", marker="o", markersize=7, color=SERIES,
+                markeredgecolor="white", markeredgewidth=1.5)
+        unit = f" ({md.unit})" if md.unit else ""
+        title = f"{md.label}{unit}"
+        if c["sd"] is not None:
+            title += f"\nDE {_fmt(c['sd'], md.nd + 1)}" + (f" · {c['rating']}" if c["rating"] else "")
+        ax.set_title(title, loc="left", fontsize=9.5, color=TEXT)
+        span_min = None
+        thr = _ref(cfg.reference, md.sd_field)
+        if thr is not None:
+            span_min = 4 * thr[1]
+        if ys and span_min:
+            lo_v = min(ys + ([ref[0]] if ref else []))
+            hi_v = max(ys + ([ref[1]] if ref else []))
+            mid = (lo_v + hi_v) / 2
+            half = max((hi_v - lo_v) / 2 * 1.25, span_min / 2)
+            ax.set_ylim(mid - half, mid + half)
+        ax.set_xticks(idx)
+        ax.set_xticklabels([f"#{i}" for i in idx])
+        ax.margins(x=0.15)
+    for ax in list(axes.flat)[len(mdefs):]:
+        ax.axis("off")
+    fig.suptitle("Tiro a tiro. Banda gris: rango orientativo; línea discontinua: media.",
+                 fontsize=9, color=TEXT_2, x=0.02, ha="left")
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    fig.savefig(path, facecolor="white")
+    plt.close(fig)
+    return path
+
+
+def write_report(sdir: Path, analysis: dict, ang: pd.DataFrame, cfg: Config, write_json) -> dict:
+    report = build_report(analysis, cfg)
+    plots = sdir / "plots"
+    plots.mkdir(exist_ok=True)
+    for old in plots.glob("*.png"):
+        old.unlink()
+    try:
+        plot_aligned(ang, report["shots"], cfg, plots / "1_angulos_alineados.png")
+        plot_consistency(report, cfg, plots / "2_consistencia.png")
+    except Exception as e:  # una gráfica fallida no debe tirar el análisis
+        log.warning("No se pudieron generar las gráficas: %s", e)
+        report.setdefault("warnings", []).append(f"No se pudieron generar las gráficas: {e}")
+    write_json(sdir / "report.json", report)
+    return report

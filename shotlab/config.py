@@ -142,12 +142,55 @@ class PhaseConfig:
 
 
 @dataclass
+class ReferenceConfig:
+    """Rangos ORIENTATIVOS para valorar el tiro (verde / ámbar / rojo en el visor).
+
+    Son referencias generales de técnica de tiro, no normas: dependen de la edad, la
+    distancia y el tipo de tiro. Ajústalos a cada jugador. Lo más útil suele ser la
+    consistencia entre tiros y la evolución del propio jugador.
+    Formato: (mínimo, máximo). Para la consistencia: (DE buena, DE aceptable).
+    """
+
+    elbow_at_release_deg: tuple[float, ...] = (160.0, 180.0)
+    """Extensión del codo al soltar el balón: casi completa."""
+    elbow_set_point_deg: tuple[float, ...] = (55.0, 100.0)
+    """Flexión del codo en el punto de armado (set point), en torno a la "L"."""
+    knee_flexion_deg: tuple[float, ...] = (25.0, 70.0)
+    """Flexión de rodillas en la carga: suficiente para generar fuerza sin hundirse."""
+    trunk_lean_at_release_deg: tuple[float, ...] = (-10.0, 15.0)
+    """Tronco casi vertical al soltar (positivo = hacia delante)."""
+    near_margin: float = 5.0
+    """Margen (en las unidades de la métrica) para marcar en ámbar en lugar de rojo."""
+    sd_elbow_at_release_deg: tuple[float, ...] = (4.0, 8.0)
+    sd_elbow_set_point_deg: tuple[float, ...] = (5.0, 10.0)
+    sd_knee_flexion_deg: tuple[float, ...] = (5.0, 10.0)
+    sd_trunk_lean_at_release_deg: tuple[float, ...] = (4.0, 8.0)
+    sd_release_height_rel_stature: tuple[float, ...] = (0.03, 0.06)
+    sd_load_to_release_s: tuple[float, ...] = (0.06, 0.12)
+    sd_rise_duration_s: tuple[float, ...] = (0.05, 0.10)
+    min_shot_confidence: float = 0.5
+    """Los tiros con menos confianza se muestran pero no cuentan en medias ni consistencia."""
+
+
+@dataclass
+class RenderConfig:
+    enabled: bool = True
+    """Generar overlay.mp4 (vídeo con esqueleto y fases)."""
+    crf: int = 21
+    preset: str = "veryfast"
+    release_flash_s: float = 0.25
+    """Duración del aviso visual de RELEASE en el vídeo."""
+
+
+@dataclass
 class Config:
     video: VideoConfig = field(default_factory=VideoConfig)
     pose: PoseConfig = field(default_factory=PoseConfig)
     signals: SignalConfig = field(default_factory=SignalConfig)
     metrics: MetricsConfig = field(default_factory=MetricsConfig)
     phases: PhaseConfig = field(default_factory=PhaseConfig)
+    reference: ReferenceConfig = field(default_factory=ReferenceConfig)
+    render: RenderConfig = field(default_factory=RenderConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)

@@ -56,7 +56,8 @@ def test_end_to_end_with_refinement(tmp_path, monkeypatch):
     assert sdir.name.startswith("ana-perez_")
     for f in ("normalized.mp4", "audio.wav", "video_meta.json", "keypoints_raw.parquet",
               "keypoints_smooth.parquet", "angles.parquet", "angles.csv", "release_windows.parquet",
-              "session.json", "analysis.json"):
+              "session.json", "analysis.json", "report.json", "overlay.mp4",
+              "plots/1_angulos_alineados.png", "plots/2_consistencia.png"):
         assert (sdir / f).exists(), f
     a = json.loads((sdir / "analysis.json").read_text())
     assert a["hand"]["side"] == "left"
@@ -75,7 +76,7 @@ def test_end_to_end_with_refinement(tmp_path, monkeypatch):
     # reanalyze: otros umbrales sin recalcular la pose de todo el vídeo
     from shotlab.pipeline import reanalyze_session
 
-    reanalyze_session(sdir, ["phases.min_wrist_speed=1000"])
+    reanalyze_session(sdir, ["phases.min_wrist_speed=1000", "render.enabled=false"])
     a2 = json.loads((sdir / "analysis.json").read_text())
     assert a2["shots"] == [] and a2["config"]["phases"]["min_wrist_speed"] == 1000
     assert a2["session"]["player_height_cm"] == 150  # se conservan los datos de la sesión

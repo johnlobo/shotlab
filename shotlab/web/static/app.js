@@ -18,6 +18,25 @@ const METRICS = [
   ["follow_through_s", "Follow-through", " s", 3],
 ];
 
+const STATUS = {
+  ok: { icon: "✓", label: "dentro del rango orientativo" },
+  near: { icon: "~", label: "cerca del límite" },
+  out: { icon: "✗", label: "fuera del rango" },
+  approx: { icon: "≈", label: "aproximado (vista no lateral, sin valorar)" },
+  na: { icon: "—", label: "no medible (escorzo u oclusión)" },
+  info: { icon: "", label: "sin rango de referencia" },
+};
+const OBS_ICON = { ok: "✓", warn: "!", bad: "✗", info: "·" };
+const OBS_LABEL = { ok: "Bien", warn: "Atención", bad: "A mejorar", info: "Info" };
+
+function statusCell(v, nd, unit, st, dim, bold) {
+  const s = STATUS[st] || null;
+  const txt = v === null || v === undefined || !isFinite(v) ? "—" : Number(v).toFixed(nd) + unit;
+  const cls = [bold ? "stat" : "", dim ? "lowconf" : ""].filter(Boolean).join(" ") || null;
+  return el("td", { class: cls, title: s ? s.label : null },
+    txt, s && s.icon && st !== "na" ? el("span", { class: "st st-" + st, "aria-label": s.label }, s.icon) : null);
+}
+
 const app = document.getElementById("app");
 
 function el(tag, attrs = {}, ...children) {
@@ -142,6 +161,17 @@ async function renderSession(id) {
   }
 
   const shots = d.shots || [];
+  // Resumen (observaciones del informe)
+  if (d.observations && d.observations.length) {
+    parts.splice(3, 0, el("section", { class: "summary", "aria-label": "Resumen" },
+      el("h2", {}, "Resumen"),
+      el("ul", { class: "obs" }, d.observations.map((o) =>
+        el("li", { class: "obs-" + o.level },
+          el("span", { class: "obs-icon", "aria-hidden": "true" }, OBS_ICON[o.level] || "·"),
+          el("span", { class: "sr-only" }, OBS_LABEL[o.level] + ": "),
+          el("span", {}, o.text))))));
+  }
+
   parts.push(el("h2", {}, `Métricas por tiro (${shots.length})`));
   if (!shots.length) {
     parts.push(el("p", { class: "muted" }, "No se detectaron tiros."));
@@ -151,30 +181,48 @@ async function renderSession(id) {
       video.currentTime = Math.max(0, t - 0.3);
       video.scrollIntoView({ behavior: "smooth", block: "nearest" });
     };
-    const head = el("tr", {}, el("th", {}, "Métrica"),
-      shots.map((sh) => el("th", { class: sh.confidence < 0.6 ? "lowconf" : null },
+    const defs = d.metric_defs
+      ? d.metric_defs.map((m) => [m.key, m.label, m.unit === "°" ? "°" : (m.unit ? " " + m.unit : ""), m.nd, m.reference])
+      : METRICS.map(([k, l, u, nd]) => [k, l, u, nd, null]);
+    const cons = d.consistency || {};
+    const multi = shots.length > 1;
+    const head = el("tr", {}, el("th", {}, "Métrica"), el("th", {}, "Ref."),
+      shots.map((sh) => el("th", { class: sh.included === false ? "lowconf" : null },
         el("button", { type: "button", onclick: seek(sh.start_t), title: "Ir al tiro en el vídeo" }, `#${sh.index}`))),
-      shots.length > 1 ? [el("th", {}, "Media"), el("th", {}, "DE")] : []);
+      multi ? [el("th", {}, "Media"), el("th", {}, "DE")] : []);
     const rows = [];
-    rows.push(el("tr", {}, el("td", {}, "Release (s en vídeo)"),
-      shots.map((sh) => el("td", {}, fmt(sh.release_t, 3))), shots.length > 1 ? [el("td"), el("td")] : []));
-    for (const [key, label, unit, nd] of METRICS) {
+    rows.push(el("tr", {}, el("td", {}, "Release (s en vídeo)"), el("td"),
+      shots.map((sh) => el("td", {}, fmt(sh.release_t, 2))), multi ? [el("td"), el("td")] : []));
+    for (const [key, label, unit, nd, ref] of defs) {
       const vals = shots.map((sh) => (sh.metrics || {})[key]);
-      if (vals.every((v) => v === null || v === undefined)) continue;
-      const [m, sd] = meanSd(vals);
-      rows.push(el("tr", {}, el("td", {}, label + (unit ? ` (${unit.trim()})` : "")),
-        vals.map((v, i) => el("td", { class: shots[i].confidence < 0.6 ? "lowconf" : null }, fmt(v, nd))),
-        shots.length > 1 ? [el("td", { class: "stat" }, fmt(m, nd)), el("td", { class: "stat" }, fmt(sd, nd))] : []));
+      const states = shots.map((sh) => (sh.assessment || {})[key]);
+      if (vals.every((v) => v === null || v === undefined) && states.every((st) => !st || st === "na")) continue;
+      const c = cons[key];
+      let m = null, sd = null;
+      if (c) { m = c.mean; sd = c.sd; } else { [m, sd] = meanSd(vals); }
+      const refTxt = ref ? `${fmt(ref[0], 0)}–${fmt(ref[1], 0)}${unit.trim() === "°" ? "°" : ""}` : "";
+      rows.push(el("tr", {}, el("td", {}, label + (unit && unit.trim() !== "°" ? ` (${unit.trim()})` : "")),
+        el("td", { class: "muted" }, refTxt),
+        vals.map((v, i) => statusCell(v, nd, unit.trim() === "°" ? "°" : "", states[i], shots[i].included === false)),
+        multi ? [
+          statusCell(m, nd, unit.trim() === "°" ? "°" : "", c ? c.assessment_mean : null, false, true),
+          el("td", { class: "stat", title: c && c.rating ? `Consistencia ${c.rating}` : "" },
+            fmt(sd, nd + 1), c && c.rating ? el("span", { class: "rating rating-" + c.rating }, " " + c.rating) : null),
+        ] : []));
     }
-    rows.push(el("tr", {}, el("td", {}, "Confianza"),
-      shots.map((sh) => el("td", { class: sh.confidence < 0.6 ? "lowconf" : null }, fmt(sh.confidence, 2))),
-      shots.length > 1 ? [el("td"), el("td")] : []));
+    rows.push(el("tr", {}, el("td", {}, "Confianza de la detección"), el("td"),
+      shots.map((sh) => el("td", { class: sh.included === false ? "lowconf" : null }, fmt(sh.confidence, 2))),
+      multi ? [el("td"), el("td")] : []));
     parts.push(el("div", { class: "table-wrap" }, el("table", {}, el("thead", {}, head), el("tbody", {}, rows))));
+    parts.push(el("ul", { class: "legend small" },
+      Object.entries(STATUS).filter(([k]) => k !== "info").map(([k, v]) =>
+        el("li", {}, el("span", { class: "st st-" + k, "aria-hidden": "true" }, v.icon), " " + v.label))));
     parts.push(el("p", { class: "muted small" },
-      "DE = desviación estándar entre tiros (menor = más consistente). Tiros atenuados: confianza baja. Pulsa #n para ir al tiro."));
+      "Ref. = rango orientativo (ajustable en la configuración). DE = desviación estándar entre tiros: cuanto menor, " +
+      "más consistente. Los tiros atenuados tienen confianza baja y no cuentan en la media. Pulsa #n para ir al tiro."));
     const shotWarnings = shots.filter((sh) => sh.warnings && sh.warnings.length);
     if (shotWarnings.length) {
-      parts.push(el("div", { class: "warn" }, el("strong", {}, "Avisos por tiro"),
+      parts.push(el("details", { class: "warn" }, el("summary", {}, `Avisos técnicos por tiro (${shotWarnings.length})`),
         el("ul", {}, shotWarnings.map((sh) => el("li", {}, `#${sh.index}: ${sh.warnings.join("; ")}`)))));
     }
   }

@@ -60,6 +60,7 @@ def analyze(
     overrides: list[str] = typer.Option([], "--set", help="Sobrescribe un parámetro: seccion.campo=valor (repetible)."),
     csv: bool = typer.Option(False, "--csv", help="Guardar también los datos en CSV."),
     session_name: Optional[str] = typer.Option(None, help="Nombre de la carpeta de sesión (por defecto automático)."),
+    no_render: bool = typer.Option(False, "--no-render", help="No generar el vídeo con esqueleto (más rápido)."),
 ) -> None:
     """Analiza un vídeo de tiro: normaliza, extrae pose, suaviza, calcula ángulos y detecta tiros y fases."""
     try:
@@ -70,6 +71,7 @@ def analyze(
             metrics__view=view.value,
             metrics__height_cm=height_cm,
             pose__pose_fps=pose_fps,
+            render__enabled=False if no_render else None,
         )
     except (KeyError, ValueError) as e:
         raise typer.BadParameter(str(e)) from e
@@ -97,6 +99,7 @@ def reanalyze(
     config_file: Optional[Path] = typer.Option(None, "--config", exists=True, help="Fichero TOML con umbrales."),
     overrides: list[str] = typer.Option([], "--set", help="Sobrescribe un parámetro: seccion.campo=valor (repetible)."),
     csv: bool = typer.Option(False, "--csv", help="Guardar también los datos en CSV."),
+    no_render: bool = typer.Option(False, "--no-render", help="No regenerar el vídeo con esqueleto."),
 ) -> None:
     """Repite suavizado, ángulos, tiros y fases de una sesión con otros umbrales, sin recalcular la pose.
 
@@ -111,6 +114,7 @@ def reanalyze(
             metrics__hand=hand.value if hand else None,
             metrics__view=view.value if view else None,
             metrics__height_cm=height_cm,
+            render__enabled=False if no_render else None,
         )
     except (KeyError, ValueError, AnalysisError) as e:
         raise typer.BadParameter(str(e)) from e
