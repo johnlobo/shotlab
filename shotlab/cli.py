@@ -28,6 +28,37 @@ class View(str, Enum):
     front = "front"
 
 
+def parse_made(text: Optional[str]) -> Optional[str]:
+    """'1,0,?,1' -> '1,0,-1,1' (formato de ball.made_manual)."""
+    if text is None:
+        return None
+    vals = []
+    for v in text.split(","):
+        v = v.strip().lower()
+        if v in ("1", "si", "sí", "s", "y", "dentro"):
+            vals.append("1")
+        elif v in ("0", "no", "n", "fuera"):
+            vals.append("0")
+        elif v in ("?", "-1", "", "x"):
+            vals.append("-1")
+        else:
+            raise typer.BadParameter(f"--made: valor no válido {v!r} (usa 1, 0 o ?)")
+    return ",".join(vals)
+
+
+def parse_hoop(text: Optional[str]) -> Optional[str]:
+    if text is None:
+        return None
+    parts = [p.strip() for p in text.split(",")]
+    if len(parts) != 3:
+        raise typer.BadParameter("--hoop necesita x,y,diámetro en píxeles (p. ej. 512,180,60)")
+    try:
+        [float(p) for p in parts]
+    except ValueError as e:
+        raise typer.BadParameter(f"--hoop: {e}") from e
+    return ",".join(parts)
+
+
 def build_config(
     config_file: Optional[Path],
     overrides: list[str],
@@ -61,6 +92,9 @@ def analyze(
     csv: bool = typer.Option(False, "--csv", help="Guardar también los datos en CSV."),
     session_name: Optional[str] = typer.Option(None, help="Nombre de la carpeta de sesión (por defecto automático)."),
     no_render: bool = typer.Option(False, "--no-render", help="No generar el vídeo con esqueleto (más rápido)."),
+    hoop: Optional[str] = typer.Option(None, help="Aro: x,y,diámetro en px del vídeo normalizado (ver hoop-grid)."),
+    made: Optional[str] = typer.Option(None, help="Resultado a mano por tiro, en orden: p. ej. 1,0,?,1."),
+    no_ball: bool = typer.Option(False, "--no-ball", help="No analizar el balón (fase 2)."),
 ) -> None:
     """Analiza un vídeo de tiro: normaliza, extrae pose, suaviza, calcula ángulos y detecta tiros y fases."""
     try:
@@ -72,6 +106,9 @@ def analyze(
             metrics__height_cm=height_cm,
             pose__pose_fps=pose_fps,
             render__enabled=False if no_render else None,
+            ball__enabled=False if no_ball else None,
+            ball__hoop=parse_hoop(hoop),
+            ball__made_manual=parse_made(made),
         )
     except (KeyError, ValueError) as e:
         raise typer.BadParameter(str(e)) from e
@@ -100,6 +137,9 @@ def reanalyze(
     overrides: list[str] = typer.Option([], "--set", help="Sobrescribe un parámetro: seccion.campo=valor (repetible)."),
     csv: bool = typer.Option(False, "--csv", help="Guardar también los datos en CSV."),
     no_render: bool = typer.Option(False, "--no-render", help="No regenerar el vídeo con esqueleto."),
+    hoop: Optional[str] = typer.Option(None, help="Aro: x,y,diámetro en px (ver hoop-grid). 'none' lo quita."),
+    made: Optional[str] = typer.Option(None, help="Resultado a mano por tiro, en orden: p. ej. 1,0,?,1."),
+    no_ball: bool = typer.Option(False, "--no-ball", help="No analizar el balón."),
 ) -> None:
     """Repite suavizado, ángulos, tiros y fases de una sesión con otros umbrales, sin recalcular la pose.
 
@@ -115,10 +155,65 @@ def reanalyze(
             metrics__view=view.value if view else None,
             metrics__height_cm=height_cm,
             render__enabled=False if no_render else None,
+            ball__enabled=False if no_ball else None,
+            ball__hoop=("" if hoop and hoop.strip().lower() == "none" else parse_hoop(hoop)),
+            ball__made_manual=parse_made(made),
         )
     except (KeyError, ValueError, AnalysisError) as e:
         raise typer.BadParameter(str(e)) from e
     typer.echo(f"\nResultados actualizados en: {sdir}")
+
+
+@app.command("hoop-grid")
+def hoop_grid(
+    session_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Carpeta de la sesión."),
+    t: Optional[float] = typer.Option(None, "--t", help="Segundo del vídeo a usar (por defecto, el primer tiro)."),
+    step: int = typer.Option(50, help="Separación de la cuadrícula en píxeles."),
+) -> None:
+    """Genera plots/0_marcar_aro.png: un fotograma con cuadrícula de coordenadas para leer x, y y el diámetro del aro.
+
+    Ábrelo en el visor, localiza el centro del aro y su anchura, y ejecuta:
+    python -m shotlab reanalyze <sesión> --hoop x,y,diámetro
+    """
+    import json as _json
+
+    import cv2
+
+    from shotlab.video import iter_frames
+
+    fps = _json.loads((session_dir / "video_meta.json").read_text())["normalized"]["fps"]
+    if t is None:
+        try:
+            shots = _json.loads((session_dir / "analysis.json").read_text())["shots"]
+            t = shots[0]["release"]["t"] + 0.6 if shots else 1.0
+        except (OSError, KeyError, ValueError):
+            t = 1.0
+    frame = next((f for _, f in iter_frames(session_dir / "normalized.mp4", [int(round(t * fps))])), None)
+    if frame is None:
+        raise typer.BadParameter(f"No hay fotograma en t={t}")
+    h, w = frame.shape[:2]
+    for x in range(0, w, step):
+        cv2.line(frame, (x, 0), (x, h), (255, 255, 255) if x % (step * 2) == 0 else (180, 180, 180), 1)
+        if x % (step * 2) == 0:
+            cv2.putText(frame, str(x), (x + 2, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(frame, str(x), (x + 2, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
+    for y in range(0, h, step):
+        cv2.line(frame, (0, y), (w, y), (255, 255, 255) if y % (step * 2) == 0 else (180, 180, 180), 1)
+        if y % (step * 2) == 0:
+            cv2.putText(frame, str(y), (2, y - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(frame, str(y), (2, y - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
+    try:
+        hoop = _json.loads((session_dir / "session.json").read_text()).get("hoop")
+    except (OSError, ValueError):
+        hoop = None
+    if hoop:
+        hx, hy, hd = hoop
+        cv2.ellipse(frame, (int(hx), int(hy)), (int(hd / 2), max(3, int(hd / 8))), 0, 0, 360, (0, 166, 242), 2)
+    out = session_dir / "plots" / "0_marcar_aro.png"
+    out.parent.mkdir(exist_ok=True)
+    cv2.imwrite(str(out), frame)
+    typer.echo(f"Cuadrícula en {out} (fotograma t={t:.2f} s, {w}x{h} px). Ábrela en el visor y luego:\n"
+               f"  python -m shotlab reanalyze {session_dir} --hoop x,y,diámetro")
 
 
 db_app = typer.Typer(help="Base de datos SQLite (historial de jugadores, sesiones y tiros).", no_args_is_help=True)

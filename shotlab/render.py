@@ -192,6 +192,39 @@ def render_overlay(
                         _text(frame, f"codo {el:.0f} grados", (int(12 * s), band + int(84 * s)), 0.8 * s,
                               WHITE, fthick)
 
+            # Balón, aro y resultado (fase 2)
+            hoop = cfg.ball.hoop if len(cfg.ball.hoop) >= 3 else None
+            if hoop:
+                hx, hy, hd = hoop
+                cv2.ellipse(frame, (int(hx), int(hy)), (int(hd / 2), max(3, int(hd / 8))), 0, 0, 360,
+                            RELEASE_COLOR, max(2, thick - 1), cv2.LINE_AA)
+            for sh in shots:
+                b = sh.get("ball") or {}
+                tr = sh["release"]["t"]
+                if not b.get("points") or not (tr - 0.05 <= t <= tr + cfg.ball.window_after_s):
+                    continue
+                traj = b.get("trajectory")
+                if traj and traj.get("quality") == "ok":
+                    tt = np.linspace(tr, min(t, traj["t_last"] + 0.6), 40)
+                    dt_ = tt - traj["t0"]
+                    xs = traj["x0"] + traj["vx"] * dt_
+                    ys = traj["y0"] + traj["vy"] * dt_ + 0.5 * traj["ay"] * dt_**2
+                    pts_ = np.stack([xs, ys], axis=1).astype(np.int32).reshape(-1, 1, 2)
+                    cv2.polylines(frame, [pts_], False, RELEASE_COLOR, max(1, thick - 1), cv2.LINE_AA)
+                for fr_, tb, xb, yb, rb in b["points"]:
+                    if t - 0.3 <= tb <= t:
+                        cv2.circle(frame, (int(xb), int(yb)), max(4, int(rb)), ORANGE, max(2, thick - 1),
+                                   cv2.LINE_AA)
+                if sh.get("launch_angle_deg") is not None and 0 <= t - tr <= max(flash, 0.6):
+                    _label(frame, f"salida {sh['launch_angle_deg']:.0f} grados", (int(12 * s), int(44 * s) + int(120 * s)),
+                           0.8 * s, WHITE, fthick)
+                end_t = (b.get("cross") or [None, None])[1] or sh["end"]["t"]
+                if sh.get("made") is not None and end_t <= t <= end_t + 1.2:
+                    txt, col = ("DENTRO", (35, 172, 10)) if sh["made"] else ("FUERA", (61, 60, 220))
+                    (tw, _), _ = cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, 1.4 * s, max(3, fthick + 1))
+                    _text(frame, txt, (width - tw - int(16 * s), int(44 * s) + int(48 * s)), 1.4 * s, col,
+                          max(3, fthick + 1))
+
             # Línea de tiempo
             y0 = height - bar_h
             cv2.rectangle(frame, (0, y0), (width, height), BG, -1)

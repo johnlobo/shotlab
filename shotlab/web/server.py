@@ -187,6 +187,9 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
                     "metrics": s.get("metrics", {}),
                     "assessment": s.get("assessment", {}),
                     "included": s.get("included", True),
+                    "made": s.get("made"),
+                    "made_source": s.get("made_source"),
+                    "made_reason": (s.get("ball") or {}).get("result_reason"),
                     "phases": s.get("phases", {}),
                 }
                 for s in data.get("shots", [])

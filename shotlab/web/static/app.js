@@ -194,6 +194,17 @@ async function renderSession(id) {
         el("button", { type: "button", onclick: seek(sh.start_t), title: "Ir al tiro en el vídeo" }, `#${sh.index}`))),
       multi ? [el("th", {}, "Media"), el("th", {}, "DE")] : []);
     const rows = [];
+    if (shots.some((sh) => sh.made !== null && sh.made !== undefined)) {
+      const known = shots.filter((sh) => sh.included !== false && sh.made !== null && sh.made !== undefined);
+      const made = known.filter((sh) => sh.made).length;
+      rows.push(el("tr", {}, el("td", {}, "Resultado"), el("td"),
+        shots.map((sh) => el("td", {
+          class: sh.included === false ? "lowconf" : null,
+          title: (sh.made_reason || "") + (sh.made_source === "manual" ? " (indicado a mano)" : ""),
+        }, sh.made === true ? el("span", { class: "st st-ok" }, "✓ dentro")
+          : sh.made === false ? el("span", { class: "st st-out" }, "✗ fuera") : "?")),
+        multi ? [el("td", { class: "stat" }, known.length ? `${made}/${known.length}` : "—"), el("td")] : []));
+    }
     rows.push(el("tr", {}, el("td", {}, "Release (s en vídeo)"), el("td"),
       shots.map((sh) => el("td", {}, fmt(sh.release_t, 2))), multi ? [el("td"), el("td")] : []));
     for (const [key, label, unit, nd, ref] of defs) {

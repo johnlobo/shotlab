@@ -43,6 +43,10 @@ class Shot:
     # --- Fase 2 (balón y aro) ---
     launch_angle_deg: float | None = None
     made: bool | None = None
+    made_source: str | None = None
+    """auto (aro marcado), manual (--made) o None."""
+    ball: dict[str, Any] = field(default_factory=dict)
+    """Seguimiento del balón: trayectoria ajustada, puntos y motivo del resultado."""
     # --- Fase 3 (varias cámaras) ---
     camera: str = "cam1"
     sync_offset_s: float | None = None

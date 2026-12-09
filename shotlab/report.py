@@ -47,6 +47,10 @@ METRICS: tuple[MetricDef, ...] = (
     MetricDef("trunk_lean_at_release_deg", "Tronco en el release", "°", 0, "trunk_lean_at_release_deg",
               "sd_trunk_lean_at_release_deg", hint_low="se echa hacia atrás al soltar",
               hint_high="se inclina hacia delante al soltar"),
+    MetricDef("launch_angle_deg", "Ángulo de salida del balón", "°", 0, "launch_angle_deg", "sd_launch_angle_deg",
+              hint_low="trayectoria plana: el balón entra con poco ángulo en el aro",
+              hint_high="trayectoria muy bombeada: necesita más fuerza y precisión"),
+    MetricDef("launch_speed_ms", "Velocidad de salida del balón", "m/s", 1, None, "sd_launch_speed_ms"),
     MetricDef("release_height_rel_stature", "Altura del release", "× estatura", 2, None,
               "sd_release_height_rel_stature"),
     MetricDef("load_to_release_s", "Tiempo carga → release", "s", 2, None, "sd_load_to_release_s"),
@@ -152,6 +156,20 @@ def observations(analysis: dict, shots: list[dict], included: list[dict], consis
         txt += (f"; {excluded} con confianza baja (< {rc.min_shot_confidence:.1f}) que no cuentan en medias "
                 f"ni consistencia")
     out.append({"level": "info", "text": txt + "."})
+
+    known = [x for x in included if x.get("made") is not None]
+    if known:
+        n_made = sum(1 for x in known if x["made"])
+        pct = 100 * n_made / len(known)
+        unknown = len(included) - len(known)
+        out.append({"level": "ok" if pct >= 50 else "info", "text":
+                    f"Aciertos: {n_made} de {len(known)} ({pct:.0f} %)"
+                    + (f"; {unknown} sin determinar" if unknown else "") + "."})
+    elif not ((analysis.get("session") or {}).get("hoop")):
+        if any((x.get("ball") or {}).get("detected") for x in shots):
+            out.append({"level": "info", "text":
+                        "Para detectar aciertos, marca el aro: python -m shotlab hoop-grid <sesión> y luego "
+                        "reanalyze --hoop x,y,diámetro (o indica el resultado con --made 1,0,…)."})
 
     ve = analysis.get("view_estimate") or {}
     if ve.get("view") and ve["view"] != "side":
@@ -363,7 +381,8 @@ def write_report(sdir: Path, analysis: dict, ang: pd.DataFrame, cfg: Config, wri
     plots = sdir / "plots"
     plots.mkdir(exist_ok=True)
     for old in plots.glob("*.png"):
-        old.unlink()
+        if not old.name.startswith("0_"):  # 0_marcar_aro.png lo genera hoop-grid: se conserva
+            old.unlink()
     try:
         plot_aligned(ang, report["shots"], cfg, plots / "1_angulos_alineados.png")
         plot_consistency(report, cfg, plots / "2_consistencia.png")

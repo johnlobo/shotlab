@@ -159,6 +159,8 @@ class ReferenceConfig:
     """Flexión de rodillas en la carga: suficiente para generar fuerza sin hundirse."""
     trunk_lean_at_release_deg: tuple[float, ...] = (-10.0, 15.0)
     """Tronco casi vertical al soltar (positivo = hacia delante)."""
+    launch_angle_deg: tuple[float, ...] = (45.0, 58.0)
+    """Ángulo de salida del balón sobre la horizontal (vista lateral)."""
     near_margin: float = 5.0
     """Margen (en las unidades de la métrica) para marcar en ámbar en lugar de rojo."""
     sd_elbow_at_release_deg: tuple[float, ...] = (4.0, 8.0)
@@ -168,6 +170,8 @@ class ReferenceConfig:
     sd_release_height_rel_stature: tuple[float, ...] = (0.03, 0.06)
     sd_load_to_release_s: tuple[float, ...] = (0.06, 0.12)
     sd_rise_duration_s: tuple[float, ...] = (0.05, 0.10)
+    sd_launch_angle_deg: tuple[float, ...] = (3.0, 6.0)
+    sd_launch_speed_ms: tuple[float, ...] = (0.3, 0.6)
     min_shot_confidence: float = 0.5
     """Los tiros con menos confianza se muestran pero no cuentan en medias ni consistencia."""
 
@@ -180,6 +184,36 @@ class RenderConfig:
     preset: str = "veryfast"
     release_flash_s: float = 0.25
     """Duración del aviso visual de RELEASE en el vídeo."""
+
+
+@dataclass
+class BallConfig:
+    enabled: bool = True
+    """Detectar el balón (fase 2). Requiere ultralytics (pip install -e '.[ball]')."""
+    model: str = "yolo11n.pt"
+    """Modelo YOLO preentrenado (COCO). n es el más rápido en CPU; s/m no detectan mejor en las pruebas."""
+    imgsz: int = 960
+    conf: float = 0.15
+    ball_fps: float = 60.0
+    """Fps máximos a los que se busca el balón en cada ventana."""
+    window_before_s: float = 0.25
+    window_after_s: float = 1.8
+    start_before_s: float = 0.10
+    start_after_s: float = 0.15
+    start_max_dist_torso: float = 1.5
+    """El balón debe estar a menos de esto (torsos) de la muñeca de tiro en el release."""
+    gate_torso: float = 1.0
+    max_track_gap_s: float = 0.15
+    fit_window_s: float = 0.45
+    """Tramo tras el release usado para ajustar la parábola (vuelo libre)."""
+    min_fit_points: int = 4
+    made_tolerance: float = 0.85
+    """Fracción del radio del aro dentro de la cual un cruce cuenta como dentro."""
+    max_cross_gap_s: float = 0.25
+    made_manual: tuple[float, ...] = ()
+    """Resultado a mano por tiro, en orden: 1 = dentro, 0 = fuera, -1 = no se sabe."""
+    hoop: tuple[float, ...] = ()
+    """Aro marcado a mano: x, y (centro) y diámetro en píxeles del vídeo normalizado. Vacío = sin aro."""
 
 
 @dataclass
@@ -199,6 +233,7 @@ class Config:
     reference: ReferenceConfig = field(default_factory=ReferenceConfig)
     render: RenderConfig = field(default_factory=RenderConfig)
     storage: StorageConfig = field(default_factory=StorageConfig)
+    ball: BallConfig = field(default_factory=BallConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -223,6 +258,8 @@ def _coerce(value: Any, tp: Any) -> Any:
             return False
         raise ValueError(f"valor booleano no válido: {value!r}")
     if origin is tuple:
+        if isinstance(value, str) and value.strip().lower() in ("", "none", "null"):
+            return ()
         items = value if isinstance(value, (list, tuple)) else str(value).split(",")
         return tuple(_coerce(v, args[0]) for v in items)
     if tp in (int, float, str):

@@ -223,6 +223,16 @@ def analyze_keypoints(
     for s in shots:
         s.metrics = shot_metrics(ang, s, scale, release_windows.get(s.index), cfg.metrics.min_reliable_frac)
 
+    # Fase 2: balón, ángulo de salida y acierto
+    if shots and cfg.ball.enabled:
+        say("Balón: detección, trayectoria y acierto…")
+        try:
+            ball_stage(sdir, shots, smooth, ang, side, fps, n_frames, cfg)
+        except RuntimeError as e:
+            warnings.append(f"Balón no analizado: {e}")
+            say(f"  ⚠ {e}")
+    apply_manual_made(shots, cfg)
+
     session = {
         "shotlab_version": __version__,
         "player": player,
@@ -236,6 +246,8 @@ def analyze_keypoints(
         "n_shots": len(shots),
         "fps": fps,
         "has_audio": bool(has_audio),
+        "hoop": list(cfg.ball.hoop) if cfg.ball.hoop else None,
+        "made_manual": list(cfg.ball.made_manual) if cfg.ball.made_manual else None,
     }
     write_json(sdir / "session.json", session)
     analysis = {
@@ -294,6 +306,68 @@ def print_observations(report: dict) -> None:
             say(f"  {icons.get(o['level'], '·')} {o['text']}")
 
 
+def ball_stage(sdir: Path, shots: list[Shot], smooth: pd.DataFrame, ang: pd.DataFrame, side: str, fps: float,
+               n_frames: int, cfg: Config) -> None:
+    """Detecta y sigue el balón en cada tiro; rellena ángulo/velocidad de salida y, con aro, el acierto."""
+    from shotlab.ball import (create_ball_detector, detect_in_frames, extend_with_parabola, fit_trajectory,
+                              judge_made, track_ball, window_frames)
+
+    bc = cfg.ball
+    cache_path = sdir / "ball_detections.parquet"
+    meta_path = sdir / "ball_detections.json"
+    key = {"model": bc.model, "imgsz": bc.imgsz, "conf": bc.conf}
+    cache = None
+    if cache_path.exists() and meta_path.exists() and json.loads(meta_path.read_text()) == key:
+        cache = pd.read_parquet(cache_path)
+    frames = sorted({f for s in shots for f in window_frames(s.release.frame, fps, n_frames, bc)})
+    done = set() if cache is None else set(cache["frame"].astype(int))
+    detector = create_ball_detector(bc, cfg.pose.models_dir) if set(frames) - done else None
+    dets = detect_in_frames(sdir / "normalized.mp4", frames, fps, detector, cache) if detector else cache
+    dets.to_parquet(cache_path, index=False)
+    meta_path.write_text(json.dumps(key))
+
+    t_s = smooth["t"].to_numpy(float)
+    hoop = tuple(bc.hoop) if len(bc.hoop) >= 3 else None
+    for s in shots:
+        wx = float(np.interp(s.release.t, t_s, smooth[f"{side}_wrist_x"].to_numpy(float)))
+        wy = float(np.interp(s.release.t, t_s, smooth[f"{side}_wrist_y"].to_numpy(float)))
+        torso = float(np.interp(s.release.t, ang["t"].to_numpy(float), ang["torso_px"].to_numpy(float)))
+        win = dets[(dets["t"] >= s.release.t - bc.window_before_s) & (dets["t"] <= s.release.t + bc.window_after_s)]
+        track = track_ball(win, s.release.t, (wx, wy), torso, bc)
+        traj = fit_trajectory(track, s.release.t, bc) if track else None
+        full = extend_with_parabola(track, win, traj, torso, bc) if traj else track
+        s.ball = {
+            "detected": bool(track),
+            "n_points": len(full),
+            "points": [[p.frame, round(p.t, 4), round(p.x, 1), round(p.y, 1), round(p.r, 1)] for p in full],
+            "trajectory": traj.to_dict() if traj else None,
+        }
+        if not track:
+            s.warnings.append("balón no localizado junto a la mano en el release")
+        elif traj is None:
+            s.warnings.append("balón visto, pero con pocos puntos para ajustar la trayectoria")
+        elif traj.quality != "ok":
+            s.warnings.append(f"trayectoria del balón poco fiable ({traj.quality.replace('_', ' ')})")
+        if traj is not None and traj.quality == "ok":
+            s.launch_angle_deg = round(traj.launch_angle_deg, 1)
+            s.metrics["launch_angle_deg"] = round(traj.launch_angle_deg, 1)
+            if traj.speed_ms is not None:
+                s.metrics["launch_speed_ms"] = round(traj.speed_ms, 2)
+        if hoop is not None and full:
+            res = judge_made(full, hoop, s.release.t, bc)
+            s.made, s.made_source = res.made, ("auto" if res.made is not None else None)
+            s.ball["result_reason"] = res.reason
+            s.ball["cross"] = [res.cross_x, res.cross_t]
+
+
+def apply_manual_made(shots: list[Shot], cfg: Config) -> None:
+    """--made 1,0,?,1: resultado indicado a mano por tiro (en orden). Manda sobre el automático."""
+    for s, v in zip(shots, cfg.ball.made_manual or ()):
+        if v is None or not np.isfinite(v) or v < 0:
+            continue
+        s.made, s.made_source = bool(v), "manual"
+
+
 def reanalyze_session(sdir: Path, cfg_overrides: list[str], config_file: Path | None = None,
                       write_csv: bool = False, **direct: object) -> Path:
     """Repite las etapas 3-6 de una sesión con otros umbrales, reutilizando los keypoints guardados.
@@ -313,6 +387,10 @@ def reanalyze_session(sdir: Path, cfg_overrides: list[str], config_file: Path | 
     cfg = Config()
     cfg.metrics.height_cm = session.get("player_height_cm")
     cfg.metrics.view = session.get("view", cfg.metrics.view)
+    if session.get("hoop"):
+        cfg.ball.hoop = tuple(float(v) for v in session["hoop"])
+    if session.get("made_manual"):
+        cfg.ball.made_manual = tuple(float(v) for v in session["made_manual"])
     if (prev.get("hand") or {}).get("source") == "parametro":
         cfg.metrics.hand = prev["hand"]["side"]
     if config_file is not None:
