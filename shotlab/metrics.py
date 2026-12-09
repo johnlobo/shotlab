@@ -73,15 +73,32 @@ def torso_length_px(df: pd.DataFrame) -> float:
     return float(np.median(d))
 
 
-def stature_px(df: pd.DataFrame, cfg: MetricsConfig) -> float | None:
-    """Estatura estimada en px: distancia nariz-tobillos en postura erguida / fracción antropométrica."""
+def stature_torso_ratio(df: pd.DataFrame, cfg: MetricsConfig) -> float | None:
+    """Estatura del jugador en unidades de su torso.
+
+    Se toma la distancia vertical nariz-tobillos relativa al torso del mismo frame
+    (independiente de la distancia a la cámara), el percentil 90 (postura erguida),
+    y se divide por la fracción antropométrica nariz-tobillo / estatura.
+    """
     nose = _pt(df, "nose")
     ank = _mid(df, "left_ankle", "right_ankle")
-    h = ank[:, 1] - nose[:, 1]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        h = (ank[:, 1] - nose[:, 1]) / torso_per_frame(df)
     h = h[np.isfinite(h) & (h > 0)]
     if h.size < 10:
         return None
     return float(np.percentile(h, 90) / cfg.nose_to_ankle_height_frac)
+
+
+def torso_scale_series(df: pd.DataFrame, fs: float, window_s: float, fallback: float) -> np.ndarray:
+    """Escala por frame: mediana móvil de la longitud del torso, con huecos interpolados."""
+    tor = pd.Series(torso_per_frame(df))
+    w = max(1, int(round(window_s * fs)))
+    med = tor.rolling(w, center=True, min_periods=max(1, w // 4)).median()
+    med = med.interpolate(limit_direction="both")
+    out = med.to_numpy(float, copy=True)
+    out[~np.isfinite(out)] = fallback
+    return out
 
 
 def facing_direction(df: pd.DataFrame) -> int:
@@ -147,9 +164,12 @@ def detect_shooting_hand(df: pd.DataFrame) -> HandResult:
 @dataclass
 class BodyScale:
     torso_px: float
-    stature_px: float | None
+    """Mediana global del torso (px). Solo informativa: la escala real se calcula por frame."""
+    stature_torso: float | None
+    """Estatura estimada en torsos."""
     facing: int
-    cm_per_px: float | None = None
+    height_cm: float | None = None
+    scale_window_s: float = 1.0
     segment_ref: dict[str, float] = field(default_factory=dict)
     """Longitud de referencia de cada segmento, relativa al torso (percentil alto del clip)."""
     min_plane_ratio: float = 0.0
@@ -157,10 +177,11 @@ class BodyScale:
 
     def to_dict(self) -> dict:
         return {
-            "torso_px": self.torso_px,
-            "stature_px": self.stature_px,
+            "torso_px_median": round(self.torso_px, 1),
+            "stature_torso": None if self.stature_torso is None else round(self.stature_torso, 3),
             "facing": "derecha" if self.facing > 0 else "izquierda",
-            "cm_per_px": self.cm_per_px,
+            "height_cm": self.height_cm,
+            "scale_window_s": self.scale_window_s,
             "segment_ref_torso": {k: round(v, 3) for k, v in self.segment_ref.items()},
             "min_plane_ratio": round(self.min_plane_ratio, 3),
         }
@@ -197,8 +218,7 @@ def segment_ratio(df: pd.DataFrame, seg: str) -> np.ndarray:
 
 def body_scale(df: pd.DataFrame, cfg: MetricsConfig) -> BodyScale:
     torso = torso_length_px(df)
-    stat = stature_px(df, cfg)
-    cm = cfg.height_cm / stat if (cfg.height_cm and stat) else None
+    stat = stature_torso_ratio(df, cfg)
     refs = {}
     for seg in SEGMENTS:
         r = segment_ratio(df, seg)
@@ -206,7 +226,8 @@ def body_scale(df: pd.DataFrame, cfg: MetricsConfig) -> BodyScale:
         if r.size >= 10:
             refs[seg] = float(np.percentile(r, cfg.segment_ref_percentile))
     return BodyScale(
-        torso_px=torso, stature_px=stat, facing=facing_direction(df), cm_per_px=cm,
+        torso_px=torso, stature_torso=stat, facing=facing_direction(df), height_cm=cfg.height_cm,
+        scale_window_s=cfg.scale_window_s,
         segment_ref=refs, min_plane_ratio=float(np.cos(np.radians(cfg.max_out_of_plane_deg))),
     )
 
@@ -283,15 +304,16 @@ def compute_angles(
     mid_hp = _mid(df, "left_hip", "right_hip")
     out["trunk_lean"] = inclination_deg(mid_hp, mid_sh, scale.facing)
 
-    T = scale.torso_px
+    T = torso_scale_series(df, fs, scale.scale_window_s, scale.torso_px)
+    out["torso_px"] = T
     wrist = _pt(df, f"{side}_wrist")
     shoulder = _pt(df, f"{side}_shoulder")
     ankles = _mid(df, "left_ankle", "right_ankle")
     out["wrist_h"] = (mid_hp[:, 1] - wrist[:, 1]) / T
     out["shoulder_h"] = (mid_hp[:, 1] - shoulder[:, 1]) / T
     out["wrist_h_floor"] = (ankles[:, 1] - wrist[:, 1]) / T
-    if scale.stature_px:
-        out["wrist_h_floor_rel"] = (ankles[:, 1] - wrist[:, 1]) / scale.stature_px
+    if scale.stature_torso:
+        out["wrist_h_floor_rel"] = (ankles[:, 1] - wrist[:, 1]) / (T * scale.stature_torso)
     else:
         out["wrist_h_floor_rel"] = np.nan
 
@@ -414,8 +436,8 @@ def shot_metrics(ang: pd.DataFrame, shot, scale: BodyScale, ang_release: pd.Data
         "load_to_release_s": _r(tr - ts),
         "wrist_peak_speed_torso_s": _r(_range(ang, "wrist_vy", ts, tr + 0.05, np.max), 2),
     }
-    if rel_h_torso is not None and scale.cm_per_px:
-        m["release_height_cm"] = _r(rel_h_torso * scale.torso_px * scale.cm_per_px, 1)
+    if rel_h_rel is not None and scale.height_cm:
+        m["release_height_cm"] = _r(rel_h_rel * scale.height_cm, 1)
     if unreliable:
         msg = "ángulo en escorzo (no fiable en 2D, se omite): " + ", ".join(unreliable)
         if msg not in shot.warnings:

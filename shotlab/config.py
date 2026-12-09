@@ -88,6 +88,9 @@ class MetricsConfig:
     """side (lateral) o front (frontal). Los ángulos 2D solo son fiables en lateral."""
     height_cm: float | None = None
     """Altura del jugador en la fecha de la sesión. Opcional: solo añade valores aproximados en cm."""
+    scale_window_s: float = 1.0
+    """Ventana (s) de la mediana móvil del torso usada como escala por frame. Así las alturas y
+    velocidades no dependen de que la cámara (en mano) se acerque o se aleje del jugador."""
     nose_to_ankle_height_frac: float = 0.87
     """Fracción de la estatura que hay entre nariz y tobillo (aprox. antropométrica) para pasar a cm."""
     hand_min_margin: float = 0.15

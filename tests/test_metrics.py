@@ -72,8 +72,34 @@ def test_height_cm_scale():
     df, _ = synthetic_shots(fps=60)
     sm, _ = smooth_keypoints(df, 60, cfg.signals)
     sc = body_scale(sm, cfg.metrics)
-    assert sc.cm_per_px is not None and sc.stature_px is not None
-    assert sc.stature_px * sc.cm_per_px == pytest.approx(150)
+    assert sc.height_cm == 150 and sc.stature_torso is not None
+    # Sintético: piernas 2 torsos + torso + 0.45 hasta la nariz ≈ 3.4 torsos nariz-tobillo → /0.87
+    assert sc.stature_torso == pytest.approx(3.4 / 0.87, rel=0.05)
+
+
+def test_scale_is_per_frame_when_camera_distance_changes():
+    """La cámara se acerca a mitad del vídeo (el jugador pasa de 120 a 240 px de torso):
+    las alturas relativas y la detección no deben cambiar."""
+    from shotlab.phases import detect_shots
+
+    cfg = Config()
+    fps = 60
+    df, truth = synthetic_shots(fps=fps, release_times=(1.5, 4.5), duration=6.0)
+    zoom = np.interp(df["t"], [2.5, 3.5], [1.0, 2.0])  # acercamiento gradual de 1 s
+    for c in df.columns:
+        if c.endswith("_x") or c.endswith("_y"):
+            df[c] = df[c] * zoom
+    sm, _ = smooth_keypoints(df, fps, cfg.signals)
+    sc = body_scale(sm, cfg.metrics)
+    ang = compute_angles(sm, "right", sc, fps, cfg.signals)
+    shots = detect_shots(ang, fps, cfg.phases)
+    assert len(shots) == 2
+    from shotlab.metrics import shot_metrics
+
+    h = [shot_metrics(ang, s, sc)["release_height_rel_stature"] for s in shots]
+    assert h[0] == pytest.approx(h[1], abs=0.02)
+    v = [shot_metrics(ang, s, sc)["wrist_peak_speed_torso_s"] for s in shots]
+    assert v[0] == pytest.approx(v[1], rel=0.05)
 
 
 @pytest.mark.parametrize("half_width,view", [(0.08, "side"), (0.25, "diagonal"), (0.38, "front")])

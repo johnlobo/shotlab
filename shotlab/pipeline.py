@@ -151,7 +151,7 @@ def run_analysis(
         scale = body_scale(smooth, cfg.metrics)
     except ValueError as e:
         raise AnalysisError(str(e)) from e
-    if cfg.metrics.height_cm and not scale.cm_per_px:
+    if cfg.metrics.height_cm and not scale.stature_torso:
         warnings.append("No se pudo estimar la estatura en píxeles (tobillos o nariz poco visibles): sin valores en cm.")
     if cfg.metrics.view != "side":
         warnings.append("Vista frontal: los ángulos de codo y rodilla son proyecciones 2D y no son fiables.")
