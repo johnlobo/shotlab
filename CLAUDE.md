@@ -19,7 +19,8 @@ Análisis de la mecánica de tiro en baloncesto a partir de vídeo del móvil. U
 1. Pose (MediaPipe), suavizado, ángulos, tiros, fases, release, informe, vídeo con esqueleto, SQLite: hecho.
 2. Balón (YOLO), release por separación balón-muñeca, ángulo y velocidad de salida, acierto: hecho.
 3. Varias cámaras, sincronización por palmada (audio) y release, informe y vídeo combinados: hecho.
-4. **Web con perfiles de jugador, historial y gráficas de evolución: pendiente (siguiente paso).**
+4. Web con perfiles de jugador, historial y gráficas de evolución (solo lectura sobre `shotlab.db`, `mode=ro`;
+   gráficas SVG en el navegador, `shotlab/web/static/charts.js`): hecho.
 
 Fases 2 y 3 pendientes de validar con vídeo lateral con trípode (ver README).
 

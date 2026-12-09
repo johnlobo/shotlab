@@ -116,3 +116,36 @@ details.warn summary { cursor: pointer; font-weight: 600; }
 
 .cams { list-style: none; padding: 0; margin: 0; display: grid; gap: .35rem; }
 .cams a { font-weight: 600; }
+
+/* ---- Fase 4: jugador, cifras clave y gráficas de evolución ---- */
+:root { --series: #257de0; --shot: #b3b3b3; --band: #ececec; --grid: #ececec; --tick: #666666; }
+@media (prefers-color-scheme: dark) {
+  :root { --series: #338ced; --shot: #5c5c5c; --band: #262b33; --grid: #2a2f36; --tick: #9c9c9c; }
+}
+.kpis { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin: .8rem 0 .4rem; }
+.kpi { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .7rem .9rem; }
+.kpi-value { font-size: 1.6rem; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.kpi-label { color: var(--muted); font-size: .85rem; }
+.charts { display: grid; gap: .8rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); }
+.chart-card { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .7rem .8rem .5rem; }
+.chart-card figcaption { margin-bottom: .2rem; }
+.chart-wrap { position: relative; }
+svg.chart { width: 100%; height: auto; display: block; overflow: visible; }
+svg.chart .grid { stroke: var(--grid); stroke-width: 1; }
+svg.chart .tick { fill: var(--tick); font-size: 11px; font-variant-numeric: tabular-nums; }
+svg.chart .tick.sub { font-size: 10px; }
+svg.chart .ref-band { fill: var(--band); }
+svg.chart .ref-label { fill: var(--tick); font-size: 10px; }
+svg.chart .shot-dot { fill: var(--shot); }
+svg.chart .err { stroke: var(--series); stroke-width: 2; stroke-linecap: round; opacity: .45; }
+svg.chart .mean-line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+svg.chart .mean-dot { fill: var(--series); stroke: var(--card); stroke-width: 2; }
+svg.chart .mean-dot.approx { fill: var(--card); stroke: var(--series); stroke-width: 2; }
+svg.chart .crosshair { stroke: var(--tick); stroke-width: 1; stroke-dasharray: 3 3; }
+svg.chart .hit { fill: transparent; cursor: crosshair; }
+svg.chart .hit:focus { outline: none; }
+svg.chart .hit:focus-visible { stroke: var(--series); stroke-width: 1; }
+.tooltip { position: absolute; top: 0; transform: translateX(-50%); background: var(--card); color: var(--text);
+  border: 1px solid var(--line); border-radius: 8px; padding: .4rem .6rem; font-size: .82rem; pointer-events: none;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .12); white-space: nowrap; z-index: 1; }
+.tooltip.right { transform: none; }

@@ -14,7 +14,7 @@ Todo el procesado se hace **en este servidor**, en CPU y por lotes. Los vídeos 
 | 1 | Visor web de solo lectura | Hecho |
 | 2 | Balón (YOLO), release por separación del balón, ángulo y velocidad de salida, acierto | Hecho (pendiente de validar con vídeo lateral y trípode) |
 | 3 | Varias cámaras, sincronización por audio y release | Diseño preparado (`camera`, `audio.wav`) |
-| 4 | Web con perfiles, historial y evolución | — |
+| 4 | Web con perfiles de jugador, historial y gráficas de evolución (solo lectura) | Hecho |
 
 ## Instalación
 
@@ -240,6 +240,12 @@ python -m shotlab serve --dir data/out --port 8090
 ```
 
 - Muestra la lista de sesiones (jugador, fecha y vídeo). Al abrir una sesión, aparecen el **resumen** con lo que está bien y lo que hay que mejorar, el vídeo con el esqueleto (`overlay.mp4`), con avance frame a frame y cámara lenta, la tabla de métricas con la valoración de cada tiro (✓ ~ ✗ ≈ —), la media y la consistencia, y las gráficas. Pulsando `#n` se salta a ese tiro en el vídeo.
+- **Jugadores (fase 4)**: la portada lista los jugadores de `shotlab.db`. Al abrir uno (`#/p/<id>`) se ve:
+  - cifras clave: sesiones, tiros válidos, % de aciertos y estatura con su cambio desde la primera medida;
+  - **una gráfica de evolución por métrica**: la media de cada sesión ± su desviación (la consistencia), cada tiro como un punto gris, la banda del rango orientativo y un marcador hueco (≈) en las sesiones grabadas en vista no lateral. Tienen tooltip con ratón y teclado, y una tabla equivalente;
+  - la evolución de la estatura y del % de aciertos;
+  - la lista de sesiones con enlace a cada una.
+- La base de datos se abre en **solo lectura** (`mode=ro`) y funciona sobre el volumen `:ro` del contenedor. Por defecto se busca en `shotlab.db` junto a `--dir`, o se indica con `--db`. Si no existe, el visor muestra solo las sesiones.
 - Pensado para verse en el móvil. No puede escribir ni borrar nada.
 - **Seguridad**:
   - Por defecto solo escucha en `127.0.0.1`.

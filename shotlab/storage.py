@@ -93,6 +93,35 @@ def connect(db_path: str | Path) -> Iterator[sqlite3.Connection]:
         con.close()
 
 
+@contextmanager
+def connect_ro(db_path: str | Path) -> Iterator[sqlite3.Connection | None]:
+    """Conexión de SOLO LECTURA (visor web): no crea ni migra nada.
+
+    Funciona sobre un volumen montado en solo lectura. Si la base de datos no existe,
+    devuelve None. Si el sistema de ficheros no permite ni el bloqueo de lectura, se
+    abre como inmutable (sin bloqueos; vale porque cada consulta abre su conexión).
+    """
+    db_path = Path(db_path)
+    if not db_path.is_file():
+        yield None
+        return
+    uri = db_path.resolve().as_uri()
+    try:
+        con = sqlite3.connect(f"{uri}?mode=ro", uri=True)
+        con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+    except sqlite3.OperationalError:
+        con = sqlite3.connect(f"{uri}?immutable=1", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        yield con
+    finally:
+        con.close()
+
+
+def _has_column(con: sqlite3.Connection, table: str, col: str) -> bool:
+    return any(r["name"] == col for r in con.execute(f"PRAGMA table_info({table})"))
+
+
 def _migrate(con: sqlite3.Connection) -> None:
     """Añade columnas nuevas a bases de datos creadas con versiones anteriores."""
     cols = {r["name"] for r in con.execute("PRAGMA table_info(sessions)")}
@@ -181,7 +210,7 @@ def sync(db_path: str | Path, results_dir: str | Path) -> dict[str, int]:
     return {"importadas": imported, "eliminadas": len(stale)}
 
 
-def history(db_path: str | Path, player: str, keys: list[str] | None = None) -> list[dict[str, Any]]:
+def history(db_path: str | Path, player: str | int, keys: list[str] | None = None) -> list[dict[str, Any]]:
     """Media, desviación y nº de tiros válidos por sesión y métrica, en orden cronológico.
 
     Solo cuenta los tiros incluidos (confianza suficiente) y valores medidos.
@@ -195,16 +224,18 @@ def history(db_path: str | Path, player: str, keys: list[str] | None = None) -> 
         JOIN players p ON p.id = se.player_id
         JOIN shots sh ON sh.session_id = se.id AND sh.included = 1
         JOIN metrics m ON m.shot_id = sh.id AND m.value IS NOT NULL
-        WHERE p.name = ? {key_filter}
+        WHERE (p.name = ? OR p.id = ?) {key_filter}
         GROUP BY se.id, m.key
         ORDER BY se.recorded_at, se.session_dir, m.key
     """
-    params: list[Any] = [player]
+    params: list[Any] = [player, player if isinstance(player, int) else -1]
     key_filter = ""
     if keys:
         key_filter = f"AND m.key IN ({','.join('?' * len(keys))})"
         params += keys
-    with connect(db_path) as con:
+    with connect_ro(db_path) as con:
+        if con is None:
+            return []
         rows = [dict(r) for r in con.execute(q.format(key_filter=key_filter), params)]
     for r in rows:
         n = r["n"]
@@ -214,12 +245,65 @@ def history(db_path: str | Path, player: str, keys: list[str] | None = None) -> 
 
 
 def players(db_path: str | Path) -> list[dict[str, Any]]:
-    with connect(db_path) as con:
+    with connect_ro(db_path) as con:
+        if con is None:
+            return []
         return [dict(r) for r in con.execute(
-            """SELECT p.name, COUNT(DISTINCT se.id) AS sessions, COUNT(sh.id) AS shots,
+            """SELECT p.id, p.name, COUNT(DISTINCT se.id) AS sessions, COUNT(sh.id) AS shots,
                       MIN(se.recorded_at) AS first, MAX(se.recorded_at) AS last,
                       (SELECT height_cm FROM player_heights h WHERE h.player_id = p.id
                        ORDER BY date DESC LIMIT 1) AS last_height_cm
                FROM players p LEFT JOIN sessions se ON se.player_id = p.id
                LEFT JOIN shots sh ON sh.session_id = se.id AND sh.included = 1
                GROUP BY p.id ORDER BY p.name""")]
+
+
+# ---------------------------------------------------------------------------------------
+# Consultas de la web (fase 4): todas de solo lectura
+# ---------------------------------------------------------------------------------------
+
+
+def player_profile(db_path: str | Path, player_id: int) -> dict[str, Any] | None:
+    """Perfil de un jugador: datos, estatura por fecha, sesiones y aciertos."""
+    with connect_ro(db_path) as con:
+        if con is None:
+            return None
+        p = con.execute("SELECT id, name, created_at FROM players WHERE id = ?", (player_id,)).fetchone()
+        if p is None:
+            return None
+        has_sync = _has_column(con, "sessions", "sync_group")
+        sessions = [dict(r) for r in con.execute(
+            f"""SELECT se.session_dir, se.recorded_at, se.video, se.camera, se.view_estimated, se.fps,
+                       se.height_cm, se.n_shots, {'se.sync_group' if has_sync else 'NULL'} AS sync_group,
+                       SUM(CASE WHEN sh.included = 1 THEN 1 ELSE 0 END) AS shots_ok,
+                       SUM(CASE WHEN sh.included = 1 AND sh.made IS NOT NULL THEN 1 ELSE 0 END) AS made_known,
+                       SUM(CASE WHEN sh.included = 1 AND sh.made = 1 THEN 1 ELSE 0 END) AS made
+                FROM sessions se LEFT JOIN shots sh ON sh.session_id = se.id
+                WHERE se.player_id = ?
+                GROUP BY se.id ORDER BY se.recorded_at, se.session_dir""", (player_id,))]
+        heights = [dict(r) for r in con.execute(
+            "SELECT date, height_cm FROM player_heights WHERE player_id = ? ORDER BY date", (player_id,))]
+    tot_ok = sum(s["shots_ok"] or 0 for s in sessions)
+    known = sum(s["made_known"] or 0 for s in sessions)
+    made = sum(s["made"] or 0 for s in sessions)
+    return {
+        "id": p["id"], "name": p["name"], "sessions": sessions, "heights": heights,
+        "totals": {"sessions": len(sessions), "shots": tot_ok, "made": made, "made_known": known,
+                   "first": sessions[0]["recorded_at"] if sessions else None,
+                   "last": sessions[-1]["recorded_at"] if sessions else None},
+    }
+
+
+def player_shot_values(db_path: str | Path, player_id: int, keys: list[str]) -> list[dict[str, Any]]:
+    """Valor de cada tiro válido y medido, por sesión (para dibujar los tiros sobre la evolución)."""
+    if not keys:
+        return []
+    with connect_ro(db_path) as con:
+        if con is None:
+            return []
+        q = f"""SELECT se.session_dir, se.recorded_at, sh.idx, m.key, m.value, m.assessment
+                FROM sessions se JOIN shots sh ON sh.session_id = se.id AND sh.included = 1
+                JOIN metrics m ON m.shot_id = sh.id AND m.value IS NOT NULL
+                WHERE se.player_id = ? AND m.key IN ({','.join('?' * len(keys))})
+                ORDER BY se.recorded_at, se.session_dir, sh.idx"""
+        return [dict(r) for r in con.execute(q, [player_id, *keys])]

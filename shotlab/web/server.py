@@ -30,7 +30,7 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
 VIDEO_FILES = ("combined.mp4", "overlay.mp4", "normalized.mp4")
 JSON_FILES = ("report.json", "analysis.json", "session.json", "sync.json")
 MEDIA_TYPES = {".mp4": "video/mp4", ".png": "image/png", ".json": "application/json"}
-STATIC_FILES = {"app.js": "text/javascript", "app.css": "text/css"}
+STATIC_FILES = {"app.js": "text/javascript", "charts.js": "text/javascript", "app.css": "text/css"}
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -57,8 +57,11 @@ def is_loopback(host: str) -> bool:
         return False
 
 
-def create_app(results_dir: Path, user: str | None = None, password: str | None = None) -> FastAPI:
+def create_app(results_dir: Path, user: str | None = None, password: str | None = None,
+               db_path: Path | None = None) -> FastAPI:
     root = Path(results_dir).resolve()
+    # Por defecto la base de datos está junto a la carpeta de resultados (data/shotlab.db)
+    db = Path(db_path) if db_path is not None else root.parent / "shotlab.db"
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, title="ShotLab")
     basic = HTTPBasic(auto_error=False, realm="ShotLab")
     auth_enabled = bool(user and password)
@@ -207,6 +210,41 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
             "plots": [f"/media/{sid}/plots/{p}" for p in plots],
         })
 
+    # ---- Fase 4: jugadores, historial y evolución (solo lectura sobre shotlab.db) ----
+
+    @app.get("/api/players", dependencies=[Depends(check_auth)])
+    def api_players() -> JSONResponse:
+        from shotlab.storage import players as list_players
+
+        return JSONResponse({"db": db.is_file(), "players": list_players(db)})
+
+    @app.get("/api/players/{pid}", dependencies=[Depends(check_auth)])
+    def api_player(pid: str) -> JSONResponse:
+        if not pid.isdigit() or len(pid) > 9:
+            raise _not_found()
+        player_id = int(pid)
+        from shotlab.config import Config
+        from shotlab.report import METRICS, _ref
+        from shotlab.storage import history, player_profile, player_shot_values
+
+        prof = player_profile(db, player_id)
+        if prof is None:
+            raise _not_found()
+        rc = Config().reference
+        keys = [m.key for m in METRICS]
+        hist = history(db, player_id, keys)
+        # Solo las sesiones cuya carpeta existe se enlazan desde la web
+        for s in prof["sessions"]:
+            s["available"] = bool(SAFE_NAME.match(s["session_dir"] or "")) and (root / s["session_dir"]).is_dir()
+        return JSONResponse({
+            **prof,
+            "metrics": [{"key": m.key, "label": m.label, "unit": m.unit, "nd": m.nd,
+                         "reference": _ref(rc, m.ref_field), "sd_thresholds": _ref(rc, m.sd_field)}
+                        for m in METRICS],
+            "history": hist,
+            "shots": player_shot_values(db, player_id, keys),
+        })
+
     def _serve(f: Path) -> FileResponse:
         mt = MEDIA_TYPES.get(f.suffix.lower())
         if mt is None:
@@ -230,7 +268,7 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
     return app
 
 
-def run_server(results_dir: Path, host: str = "127.0.0.1", port: int = 8080) -> None:
+def run_server(results_dir: Path, host: str = "127.0.0.1", port: int = 8080, db_path: Path | None = None) -> None:
     import uvicorn
 
     user = os.environ.get("SHOTLAB_USER") or None
@@ -250,7 +288,7 @@ def run_server(results_dir: Path, host: str = "127.0.0.1", port: int = 8080) -> 
         sys.exit("SHOTLAB_PASSWORD debe tener al menos 12 caracteres.")
     if not Path(results_dir).is_dir():
         sys.exit(f"No existe la carpeta {results_dir}")
-    app = create_app(results_dir, user, password)
+    app = create_app(results_dir, user, password, db_path)
     auth = ("con autenticación básica" if user
             else "autenticación delegada en el proxy" if behind_proxy and not is_loopback(host)
             else "sin autenticación (solo local)")

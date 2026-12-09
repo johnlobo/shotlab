@@ -111,7 +111,122 @@ async function renderList() {
       ),
     )),
   ));
-  app.replaceChildren(el("h1", {}, "Sesiones"), list);
+  const parts = [];
+  try {
+    const pl = await getJSON("/api/players");
+    if (pl.players && pl.players.length) {
+      parts.push(el("h1", {}, "Jugadores"), el("ul", { class: "list" }, pl.players.map((p) =>
+        el("li", {}, el("a", { class: "card", href: "#/p/" + p.id },
+          el("div", { class: "player" }, p.name),
+          el("div", { class: "muted small" }, `${p.sessions} sesión${p.sessions === 1 ? "" : "es"} · ${p.shots} tiros válidos`),
+          el("div", { class: "small" }, p.last ? "Última: " + fmtDate(p.last) : ""),
+          p.last_height_cm ? el("div", { class: "badges" }, el("span", { class: "badge grey" }, `${fmt(p.last_height_cm, 0)} cm`)) : null)))));
+    }
+  } catch (e) { /* sin base de datos: solo sesiones */ }
+  parts.push(el("h1", {}, "Sesiones"), list);
+  app.replaceChildren(...parts);
+}
+
+function shortDate(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? (iso || "") : d.toLocaleDateString("es-ES", { day: "numeric", month: "short" });
+}
+
+function kpi(label, value, sub) {
+  return el("div", { class: "kpi" }, el("div", { class: "kpi-value" }, value), el("div", { class: "kpi-label" }, label),
+    sub ? el("div", { class: "kpi-sub muted small" }, sub) : null);
+}
+
+async function renderPlayer(id) {
+  app.replaceChildren(el("p", { class: "muted" }, "Cargando jugador…"));
+  let d;
+  try {
+    d = await getJSON("/api/players/" + encodeURIComponent(id));
+  } catch (e) {
+    app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← Inicio")),
+      el("p", { class: "warn" }, "No se pudo abrir el jugador: " + e.message));
+    return;
+  }
+  document.title = `${d.name} · ShotLab`;
+  const t = d.totals;
+  const h = d.heights || [];
+  const hDelta = h.length > 1 ? h[h.length - 1].height_cm - h[0].height_cm : null;
+  const madePct = t.made_known ? Math.round((100 * t.made) / t.made_known) : null;
+  const parts = [
+    el("p", { class: "small" }, el("a", { href: "#/" }, "← Inicio")),
+    el("h1", {}, d.name),
+    el("p", { class: "muted small" }, t.first ? `${fmtDate(t.first)} → ${fmtDate(t.last)}` : "Sin sesiones"),
+    el("div", { class: "kpis" },
+      kpi("Sesiones", String(t.sessions)),
+      kpi("Tiros válidos", String(t.shots)),
+      kpi("Aciertos", madePct === null ? "—" : `${madePct} %`, t.made_known ? `${t.made} de ${t.made_known} con resultado` : "sin aro marcado"),
+      kpi("Estatura", h.length ? `${fmt(h[h.length - 1].height_cm, 0)} cm` : "—",
+        hDelta ? `${hDelta > 0 ? "+" : ""}${fmt(hDelta, 0)} cm desde ${shortDate(h[0].date)}` : null)),
+  ];
+
+  // Evolución: una gráfica por métrica con datos
+  const sessIndex = new Map(d.sessions.map((s, i) => [s.session_dir, i]));
+  const labels = d.sessions.map((s, i) => {
+    const sameDay = d.sessions.filter((o) => shortDate(o.recorded_at) === shortDate(s.recorded_at));
+    return { label: shortDate(s.recorded_at), sub: sameDay.length > 1 ? `#${sameDay.indexOf(s) + 1}` : "",
+      title: fmtDate(s.recorded_at) };
+  });
+  const charts = [];
+  for (const md of d.metrics) {
+    const rows = d.history.filter((r) => r.key === md.key);
+    if (!rows.length) continue;
+    const byS = new Map(rows.map((r) => [r.session_dir, r]));
+    const shotsByS = new Map();
+    d.shots.filter((x) => x.key === md.key).forEach((x) => {
+      if (!shotsByS.has(x.session_dir)) shotsByS.set(x.session_dir, []);
+      shotsByS.get(x.session_dir).push(x.value);
+    });
+    const points = d.sessions.filter((s) => byS.has(s.session_dir)).map((s) => {
+      const r = byS.get(s.session_dir);
+      const L = labels[sessIndex.get(s.session_dir)];
+      const viewTxt = { side: "lateral", diagonal: "diagonal", front: "frontal" }[s.view_estimated] || s.view_estimated || "?";
+      return { label: L.label, sub: L.sub, tooltipTitle: L.title, mean: r.mean, sd: r.sd, n: r.n,
+        approx: r.n_approx > 0, shots: shotsByS.get(s.session_dir) || [],
+        extra: `vista ${viewTxt}${s.fps ? ` · ${fmt(s.fps, 0)} fps` : ""}` };
+    });
+    const unit = md.unit === "°" ? "°" : md.unit;
+    charts.push(evolutionChart({ title: md.label + (md.unit && md.unit !== "°" ? ` (${md.unit})` : ""),
+      unit, nd: md.nd, points, reference: md.reference }));
+  }
+  if (h.length) {
+    charts.push(evolutionChart({ title: "Estatura (cm)", unit: "cm", nd: 0,
+      points: h.map((x) => ({ label: shortDate(x.date), tooltipTitle: fmtDate(x.date), mean: x.height_cm })) }));
+  }
+  const madeSess = d.sessions.filter((s) => s.made_known > 0);
+  if (madeSess.length) {
+    charts.push(evolutionChart({ title: "Aciertos por sesión (%)", unit: "%", nd: 0,
+      points: madeSess.map((s) => ({ label: shortDate(s.recorded_at), tooltipTitle: fmtDate(s.recorded_at),
+        mean: (100 * s.made) / s.made_known, n: s.made_known, extra: `${s.made} de ${s.made_known}` })) }));
+  }
+  parts.push(el("h2", {}, "Evolución"));
+  if (charts.length) {
+    parts.push(el("p", { class: "muted small" },
+      "Por sesión: punto azul = media, barra = desviación entre tiros (consistencia), puntos grises = cada tiro. " +
+      "Punto hueco (≈): ángulo medido en vista no lateral, aproximado. Banda gris: rango orientativo. " +
+      "Las sesiones están en orden, no a escala de tiempo."),
+      el("div", { class: "charts" }, charts));
+  } else {
+    parts.push(el("p", { class: "muted" }, "Aún no hay métricas guardadas para este jugador."));
+  }
+
+  // Sesiones del jugador
+  parts.push(el("h2", {}, "Sesiones"));
+  parts.push(el("div", { class: "table-wrap" }, el("table", {},
+    el("thead", {}, el("tr", {}, el("th", {}, "Fecha"), el("th", {}, "Vídeo"), el("th", {}, "Vista"),
+      el("th", {}, "fps"), el("th", {}, "Tiros"), el("th", {}, "Aciertos"))),
+    el("tbody", {}, d.sessions.slice().reverse().map((s) => el("tr", {},
+      el("td", {}, s.available ? el("a", { href: "#/s/" + encodeURIComponent(s.session_dir) }, fmtDate(s.recorded_at))
+        : fmtDate(s.recorded_at)),
+      el("td", {}, (s.video || "") + (s.sync_group ? " · en grupo" : "")),
+      el("td", {}, { side: "lateral", diagonal: "diagonal", front: "frontal" }[s.view_estimated] || "—"),
+      el("td", {}, fmt(s.fps, 0)), el("td", {}, String(s.shots_ok ?? 0)),
+      el("td", {}, s.made_known ? `${s.made}/${s.made_known}` : "—")))))));
+  app.replaceChildren(...parts);
 }
 
 async function renderSession(id) {
@@ -271,8 +386,11 @@ async function renderSession(id) {
 
 function route() {
   const m = location.hash.match(/^#\/s\/(.+)$/);
+  const p = location.hash.match(/^#\/p\/(\d+)$/);
   if (m) renderSession(decodeURIComponent(m[1]));
+  else if (p) renderPlayer(p[1]);
   else renderList();
+  window.scrollTo(0, 0);
 }
 
 window.addEventListener("hashchange", route);

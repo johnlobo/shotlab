@@ -108,3 +108,72 @@ def test_exposed_host_requires_auth_unless_trusted_proxy(tmp_path, monkeypatch):
     monkeypatch.setenv("SHOTLAB_TRUSTED_PROXY", "1")
     server.run_server(tmp_path, host="0.0.0.0", port=8090)
     assert started
+
+
+# ---- Fase 4: jugadores, historial y evolución (solo lectura sobre shotlab.db) ----
+
+
+def _player_db(root):
+    from shotlab.storage import connect, save_session
+
+    db = root.parent / "shotlab.db"
+    with connect(db) as con:
+        for k, (date, h) in enumerate((("2026-09-01T18:00:00", 140), ("2026-10-01T18:00:00", 142))):
+            save_session(con, f"ana_s{k}", {
+                "session": {"player": "Ana", "recorded_at": date, "player_height_cm": h, "fps": 60, "n_shots": 2},
+                "view_estimate": {"view": "side"},
+                "shots": [{"index": i + 1, "release": {"t": i}, "confidence": 1.0, "included": True,
+                           "made": i == 0, "metrics": {"elbow_at_release_deg": 170.0 + k + i}} for i in range(2)]})
+    return db
+
+
+def test_players_api_reads_db_without_writing(results):
+    import hashlib
+    import os
+    import stat
+
+    root, sid = results
+    db = _player_db(root)
+    (root / "ana_s0").mkdir()  # solo esta sesión tiene carpeta: la otra no se enlaza
+    digest = hashlib.sha256(db.read_bytes()).hexdigest()
+    # Como en el contenedor: base de datos y carpeta en solo lectura
+    os.chmod(db, stat.S_IRUSR | stat.S_IRGRP)
+    os.chmod(db.parent, stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        c = TestClient(create_app(root))
+        r = c.get("/api/players")
+        assert r.status_code == 200 and r.json()["db"] is True
+        p = r.json()["players"][0]
+        assert p["name"] == "Ana" and p["sessions"] == 2 and p["shots"] == 4
+        d = c.get(f"/api/players/{p['id']}").json()
+        assert d["totals"]["made"] == 2 and d["totals"]["made_known"] == 4
+        assert [h["height_cm"] for h in d["heights"]] == [140, 142]
+        assert [s["available"] for s in d["sessions"]] == [True, False]
+        el = [h for h in d["history"] if h["key"] == "elbow_at_release_deg"]
+        assert [round(h["mean"], 1) for h in el] == [170.5, 171.5]
+        assert len([s for s in d["shots"] if s["key"] == "elbow_at_release_deg"]) == 4
+        assert any(m["key"] == "elbow_at_release_deg" and m["reference"] for m in d["metrics"])
+    finally:
+        os.chmod(db.parent, stat.S_IRWXU)
+        os.chmod(db, stat.S_IRUSR | stat.S_IWUSR)
+    assert hashlib.sha256(db.read_bytes()).hexdigest() == digest  # nada se ha escrito
+
+
+@pytest.mark.parametrize("path", ["/api/players/999", "/api/players/abc", "/api/players/1%3Bdrop",
+                                  "/api/players/-1", "/api/players/" + "9" * 12])
+def test_players_api_bad_ids_are_404(results, path):
+    root, _ = results
+    _player_db(root)
+    assert TestClient(create_app(root)).get(path).status_code == 404
+
+
+def test_players_api_without_db_and_no_write_routes(results):
+    root, sid = results
+    c = TestClient(create_app(root))
+    r = c.get("/api/players")
+    assert r.status_code == 200 and r.json() == {"db": False, "players": []}
+    assert not (root.parent / "shotlab.db").exists()  # el visor no crea la base de datos
+    for method in ("post", "put", "delete", "patch"):
+        assert getattr(c, method)("/api/players").status_code == 405
+        assert getattr(c, method)(f"/api/sessions/{sid}").status_code == 405
+    assert c.get("/static/charts.js").status_code == 200
