@@ -317,3 +317,19 @@ Los vídeos son de menores:
    El `--exclude` es opcional: los vídeos normalizados se pueden regenerar a partir de los originales.
 
 No uses servicios de almacenamiento en la nube si no cifras antes los datos (restic lo hace).
+
+## Despliegue
+
+Cada release publicada en GitHub (`.github/workflows/release.yml`) construye la imagen
+`ghcr.io/johnlobo/shotlab` y la despliega en vps1 por SSH, con una clave cuyo único permiso es
+ejecutar `deploy-app shotlab`. El contenedor solo sirve el **visor de solo lectura** sobre
+`data/` (montado en solo lectura), tras Caddy + Authelia (`deploy/Caddyfile.snippet`).
+El análisis sigue ejecutándose con el CLI en el entorno de desarrollo.
+
+La imagen nunca contiene vídeos ni resultados: `data/` y `models/` son volúmenes.
+`SHOTLAB_TRUSTED_PROXY=1` permite escuchar en `0.0.0.0` sin contraseña propia **solo** porque
+un proxy autentica delante; sin esa variable el visor se niega a arrancar expuesto.
+
+```bash
+gh release create v0.2.0 --generate-notes
+```

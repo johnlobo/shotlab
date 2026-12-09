@@ -1,0 +1,5 @@
+# Añadir a ~/docker/caddy/Caddyfile en vps1 (vídeos de menores: siempre tras Authelia)
+shotlab.vps1.digitalpartners.es {
+	import authelia
+	reverse_proxy shotlab:8090
+}

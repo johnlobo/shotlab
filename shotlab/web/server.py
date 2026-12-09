@@ -237,17 +237,23 @@ def run_server(results_dir: Path, host: str = "127.0.0.1", port: int = 8080) -> 
     password = os.environ.get("SHOTLAB_PASSWORD") or None
     if bool(user) != bool(password):
         sys.exit("Define las dos variables SHOTLAB_USER y SHOTLAB_PASSWORD (o ninguna).")
-    if not is_loopback(host) and not (user and password):
+    # Detrás de un proxy que ya autentica (Caddy + Authelia en el despliegue) no hace falta
+    # una segunda contraseña: hay que pedirlo de forma explícita.
+    behind_proxy = os.environ.get("SHOTLAB_TRUSTED_PROXY") == "1"
+    if not is_loopback(host) and not (user and password) and not behind_proxy:
         sys.exit(
             f"Negado: --host {host} expone el visor fuera de este servidor. Define SHOTLAB_USER y "
-            "SHOTLAB_PASSWORD para activar la autenticación (y ponlo detrás de HTTPS), o usa un túnel SSH."
+            "SHOTLAB_PASSWORD para activar la autenticación (y ponlo detrás de HTTPS), usa un túnel SSH "
+            "o, si un proxy ya autentica delante, SHOTLAB_TRUSTED_PROXY=1."
         )
     if password and len(password) < 12:
         sys.exit("SHOTLAB_PASSWORD debe tener al menos 12 caracteres.")
     if not Path(results_dir).is_dir():
         sys.exit(f"No existe la carpeta {results_dir}")
     app = create_app(results_dir, user, password)
-    auth = "con autenticación básica" if user else "sin autenticación (solo local)"
+    auth = ("con autenticación básica" if user
+            else "autenticación delegada en el proxy" if behind_proxy and not is_loopback(host)
+            else "sin autenticación (solo local)")
     print(f"ShotLab visor en http://{host}:{port}/ · {auth} · sirviendo {Path(results_dir).resolve()}",
           file=sys.stderr)
     uvicorn.run(app, host=host, port=port, log_level="warning", server_header=False,

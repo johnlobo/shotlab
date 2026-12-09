@@ -88,3 +88,23 @@ def test_basic_auth(results):
 def test_loopback_detection():
     assert is_loopback("127.0.0.1") and is_loopback("::1") and is_loopback("localhost")
     assert not is_loopback("0.0.0.0") and not is_loopback("192.168.1.10")
+
+
+def test_exposed_host_requires_auth_unless_trusted_proxy(tmp_path, monkeypatch):
+    import uvicorn
+
+    from shotlab.web import server
+
+    monkeypatch.delenv("SHOTLAB_USER", raising=False)
+    monkeypatch.delenv("SHOTLAB_PASSWORD", raising=False)
+    monkeypatch.delenv("SHOTLAB_TRUSTED_PROXY", raising=False)
+    started = []
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: started.append(1))
+
+    with pytest.raises(SystemExit):
+        server.run_server(tmp_path, host="0.0.0.0", port=8090)
+    assert not started
+
+    monkeypatch.setenv("SHOTLAB_TRUSTED_PROXY", "1")
+    server.run_server(tmp_path, host="0.0.0.0", port=8090)
+    assert started

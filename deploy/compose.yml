@@ -1,0 +1,24 @@
+# Visor de ShotLab en vps1: ~/docker/shotlab/compose.yml
+# Desplegado por GitHub Actions (release.yml) a través de deploy-app: compose pull + up -d.
+# Usa :latest a propósito: la versión la decide el pipeline.
+services:
+  shotlab:
+    image: ghcr.io/johnlobo/shotlab:latest
+    container_name: shotlab
+    restart: unless-stopped
+    environment:
+      # Authelia (en Caddy) ya autentica delante: sin segunda contraseña.
+      SHOTLAB_TRUSTED_PROXY: "1"
+    volumes:
+      # Resultados de los análisis (los genera el CLI en CloudCLI). Solo lectura.
+      - /home/ubuntu/z80/workspace/ShootLab/data:/data:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [proxy]
+    mem_limit: 512m
+    pids_limit: 100
+
+networks:
+  proxy:
+    external: true
