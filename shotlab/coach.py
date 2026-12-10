@@ -414,7 +414,7 @@ def coach_session(sdir: Path, cfg: Config, write: bool = True) -> dict:
             analysis["focus"] = focus
             analysis_path.write_text(json.dumps(analysis, indent=2, ensure_ascii=False, default=_json_default),
                                      encoding="utf-8")
-        if cfg.storage.enabled:
+        if cfg.storage.enabled and not (report.get("session") or {}).get("clips"):
             from shotlab.storage import save_session_dir
 
             try:

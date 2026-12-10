@@ -95,6 +95,7 @@ def analyze(
     hoop: Optional[str] = typer.Option(None, help="Aro: x,y,diámetro en px del vídeo normalizado (ver hoop-grid)."),
     made: Optional[str] = typer.Option(None, help="Resultado a mano por tiro, en orden: p. ej. 1,0,?,1."),
     no_ball: bool = typer.Option(False, "--no-ball", help="No analizar el balón (fase 2)."),
+    no_clips: bool = typer.Option(False, "--no-clips", help="No cortar ni analizar un clip por tiro."),
 ) -> None:
     """Analiza un vídeo de tiro: normaliza, extrae pose, suaviza, calcula ángulos y detecta tiros y fases."""
     try:
@@ -109,6 +110,7 @@ def analyze(
             ball__enabled=False if no_ball else None,
             ball__hoop=parse_hoop(hoop),
             ball__made_manual=parse_made(made),
+            clips__enabled=False if no_clips else None,
         )
     except (KeyError, ValueError) as e:
         raise typer.BadParameter(str(e)) from e
@@ -293,6 +295,34 @@ def coach(
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
     typer.echo(format_focus(focus))
+
+
+@app.command()
+def clips(
+    session_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Sesión ya analizada (vídeo completo)."),
+    video: Optional[Path] = typer.Option(None, "--video", exists=True, dir_okay=False,
+                                         help="Vídeo original (por defecto, data/videos/<nombre del vídeo>)."),
+    config_file: Optional[Path] = typer.Option(None, "--config", exists=True),
+    overrides: list[str] = typer.Option([], "--set"),
+) -> None:
+    """Corta un clip por tiro de una sesión ya analizada y analiza cada uno como sesión propia."""
+    import json as _json
+
+    from shotlab.clips import make_clips
+
+    ses = _json.loads((session_dir / "session.json").read_text(encoding="utf-8"))
+    if ses.get("parent"):
+        raise typer.BadParameter("Esa sesión ya es un clip")
+    src = video or Path("data/videos") / ses.get("video", "")
+    if not src.is_file():
+        raise typer.BadParameter(f"No encuentro el vídeo original ({src}); indícalo con --video")
+    cfg = build_config(config_file, overrides)
+    if ses.get("hoop"):
+        cfg.ball.hoop = tuple(float(v) for v in ses["hoop"])
+    if ses.get("player_height_cm"):
+        cfg.metrics.height_cm = ses["player_height_cm"]
+    out = make_clips(session_dir, src, cfg, ses["player"], ses.get("camera", "cam1"))
+    typer.echo(f"\n{len(out)} clip(s): " + ", ".join(o.name for o in out))
 
 
 drills_app = typer.Typer(help="Catálogo de ejercicios (fase 5).", no_args_is_help=True)

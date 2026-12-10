@@ -131,7 +131,15 @@ def _migrate(con: sqlite3.Connection) -> None:
 
 
 def is_group(report: dict[str, Any]) -> bool:
-    return (report.get("session") or {}).get("type") == "multi"
+    """Grupos multicámara y vídeos partidos en clips: sus tiros cuentan en las sesiones hijas."""
+    s = report.get("session") or {}
+    return s.get("type") == "multi" or bool(s.get("clips"))
+
+
+def delete_session(db_path: str | Path, session_dir: str) -> None:
+    with connect(db_path) as con:
+        con.execute("DELETE FROM sessions WHERE session_dir = ?", (session_dir,))
+        con.execute("DELETE FROM players WHERE id NOT IN (SELECT DISTINCT player_id FROM sessions)")
 
 
 def _player_id(con: sqlite3.Connection, name: str) -> int:
@@ -143,7 +151,8 @@ def save_session(con: sqlite3.Connection, session_dir: str, report: dict[str, An
     """Inserta o reemplaza una sesión (por nombre de carpeta) con sus tiros y métricas."""
     s = report.get("session") or {}
     if is_group(report):
-        raise ValueError("los grupos multicámara no se guardan como sesión (sus tiros ya están en cada cámara)")
+        raise ValueError("los grupos y los vídeos partidos en clips no se guardan como sesión (sus tiros están en "
+                         "las sesiones hijas)")
     pid = _player_id(con, s.get("player") or "?")
     height = s.get("player_height_cm")
     recorded = s.get("recorded_at")

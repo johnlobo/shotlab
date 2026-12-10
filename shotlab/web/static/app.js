@@ -96,6 +96,7 @@ async function renderList() {
       "Aún no hay sesiones. Analiza un vídeo con: python -m shotlab analyze <vídeo> --player <nombre>"));
     return;
   }
+  items = items.filter((s) => !s.parent);  // los clips se abren desde su vídeo completo
   const list = el("ul", { class: "list" }, items.map((s) =>
     el("li", {}, el("a", { class: "card", href: "#/s/" + encodeURIComponent(s.id) },
       el("div", { class: "player" }, s.player || "¿?"),
@@ -106,6 +107,7 @@ async function renderList() {
         s.type === "multi" ? el("span", { class: "badge" }, `${s.n_cameras} cámaras sincronizadas`)
           : el("span", { class: "badge grey" }, s.view === "front" ? "frontal" : "lateral"),
         s.group ? el("span", { class: "badge grey" }, "en grupo") : null,
+        s.n_clips ? el("span", { class: "badge" }, `${s.n_clips} clips`) : null,
         s.camera ? el("span", { class: "badge grey" }, s.camera) : null,
         s.has_overlay ? null : el("span", { class: "badge grey" }, "sin esqueleto"),
       ),
@@ -381,8 +383,26 @@ async function renderSession(id) {
           el("span", {}, o.text))))));
   }
 
+  // Clips: el vídeo completo enlaza a cada tiro; cada clip enlaza a su vídeo completo
+  if (s.clips && s.clips.length) {
+    const iSum = parts.findIndex((e) => e && e.getAttribute && e.getAttribute("aria-label") === "Resumen");
+    parts.splice(iSum >= 0 ? iSum + 1 : 3, 0, el("section", { class: "summary", "aria-label": "Tiros" },
+      el("h2", {}, `Cada tiro por separado (${s.clips.length})`),
+      el("p", { class: "muted small" }, "Cada clip tiene su propio análisis: vídeo, métricas, resultado y qué trabajar."),
+      el("ol", { class: "cams" }, s.clips.map((c, i) => el("li", {},
+        el("a", { href: "#/s/" + encodeURIComponent(c) }, `Tiro ${i + 1}`))))));
+  }
+  if (s.parent) {
+    parts.splice(1, 0, el("p", { class: "small" }, el("a", { href: "#/s/" + encodeURIComponent(s.parent) },
+      `↑ Tiro ${s.clip_index} del vídeo completo`)));
+  }
+
   const focusBlock = renderFocus(d.focus);
-  if (focusBlock) parts.splice(d.observations && d.observations.length ? 4 : 3, 0, focusBlock);
+  if (focusBlock) {
+    const iSum = parts.findIndex((e) => e && e.getAttribute && e.getAttribute("aria-label") === "Resumen");
+    const iMeta = parts.findIndex((e) => e && e.tagName === "H1") + 2;  // tras el título y la línea de datos
+    parts.splice(iSum >= 0 ? iSum + 1 : iMeta, 0, focusBlock);
+  }
 
   parts.push(el("h2", {}, `Métricas por tiro (${shots.length})`));
   if (!shots.length) {

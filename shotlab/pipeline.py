@@ -123,10 +123,19 @@ def run_analysis(
     raw = run_pose(norm_path, range(0, n_frames, step), fps, width, cfg.pose, label="pose")
     _write_table(raw, sdir / "keypoints_raw", write_csv)
 
-    return analyze_keypoints(
+    sdir = analyze_keypoints(
         sdir, raw, vmeta, cfg, player=player, recorded_at=when.isoformat(), video_name=video.name,
         camera=camera, write_csv=write_csv, warnings=warnings, has_audio=bool(has_audio),
     )
+    # Un clip por tiro, cada uno con su propio análisis
+    if cfg.clips.enabled:
+        rep = json.loads((sdir / "report.json").read_text(encoding="utf-8"))
+        if len(rep.get("shots", [])) >= cfg.clips.min_shots:
+            from shotlab.clips import make_clips
+
+            say(f"\nCortando y analizando {len(rep['shots'])} clips (uno por tiro)…")
+            make_clips(sdir, video, cfg, player, camera)
+    return sdir
 
 
 def analyze_keypoints(
@@ -286,7 +295,8 @@ def analyze_keypoints(
         from shotlab.storage import save_session_dir
 
         try:
-            save_session_dir(cfg.storage.db_path, sdir)
+            if not json.loads((sdir / "session.json").read_text(encoding="utf-8")).get("clips"):
+                save_session_dir(cfg.storage.db_path, sdir)
         except Exception as e:  # la base de datos es un volcado: no debe perder el análisis
             say(f"  ⚠ No se pudo guardar en {cfg.storage.db_path}: {e} (se puede rehacer con 'db sync')")
     # Fase 5: qué trabajar (fallo prioritario, ejercicios y mini-rutina). Si falla, el análisis sigue.
@@ -430,7 +440,8 @@ def reanalyze_session(sdir: Path, cfg_overrides: list[str], config_file: Path | 
         sdir, raw, vmeta, cfg, player=session["player"], recorded_at=session.get("recorded_at", ""),
         video_name=session.get("video", ""), camera=session.get("camera", "cam1"), write_csv=write_csv,
         warnings=prev.get("base_warnings", vmeta.get("warnings", [])), has_audio=bool(session.get("has_audio")),
-        session_extra={"sync": session["sync"]} if session.get("sync") else None,
+        session_extra={k: session[k] for k in ("sync", "clips", "parent", "clip_index", "clip_start_s",
+                                                "clip_end_s", "expected_release_s") if session.get(k) is not None},
     )
 
 

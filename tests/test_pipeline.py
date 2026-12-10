@@ -102,6 +102,7 @@ def test_end_to_end_with_refinement(tmp_path, monkeypatch):
     cfg = Config()
     cfg.metrics.height_cm = 150
     cfg.storage.db_path = str(tmp_path / "shotlab.db")
+    cfg.clips.enabled = False  # los clips tienen su propio test (el motor falso indexa desde t=0)
     cfg.coach.drills_path = str(Path(__file__).resolve().parent.parent / "drills.example.json")
     cfg.ball.hoop = fake.hoop_for(truth[0].release_t)
     sdir = run_analysis(video, "Ána Pérez", tmp_path / "out", cfg, write_csv=True)

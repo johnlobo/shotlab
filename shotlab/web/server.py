@@ -152,6 +152,8 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
                     "type": s.get("type", "single"),
                     "n_cameras": len(s.get("sessions") or []) or 1,
                     "group": (s.get("sync") or {}).get("group"),
+                    "parent": s.get("parent"),
+                    "n_clips": len(s.get("clips") or []),
                     "has_report": has_file(d, "report.json"),
                 })
         items.sort(key=lambda x: x.get("recorded_at") or "", reverse=True)

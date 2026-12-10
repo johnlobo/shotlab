@@ -287,6 +287,18 @@ class CoachConfig:
 
 
 @dataclass
+class ClipsConfig:
+    enabled: bool = True
+    """Tras analizar un vídeo con varios tiros, cortar y analizar un clip por tiro."""
+    pad_s: float = 5.0
+    """Segundos antes del inicio y después del final de cada tiro (sin solaparse con el vecino)."""
+    min_confidence: float = 0.0
+    """Solo se cortan los tiros con al menos esta confianza (0 = todos)."""
+    min_shots: int = 2
+    """Con menos tiros no se generan clips (el vídeo ya es el clip)."""
+
+
+@dataclass
 class StorageConfig:
     enabled: bool = True
     """Volcar cada sesión analizada a SQLite al terminar (si falla, el análisis no se pierde)."""
@@ -306,6 +318,7 @@ class Config:
     ball: BallConfig = field(default_factory=BallConfig)
     sync: SyncConfig = field(default_factory=SyncConfig)
     coach: CoachConfig = field(default_factory=CoachConfig)
+    clips: ClipsConfig = field(default_factory=ClipsConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
