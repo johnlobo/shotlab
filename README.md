@@ -16,6 +16,7 @@ Todo el procesado se hace **en este servidor**, en CPU y por lotes. Los vídeos 
 | 3 | Varias cámaras: sincronización por palmada y releases, informe y vídeo combinados | Hecho (pendiente de probar con una grabación real con dos móviles) |
 | 4 | Web con perfiles de jugador, historial y gráficas de evolución (solo lectura) | Hecho |
 | 5 | Qué trabajar: fallo prioritario, ejercicios y mini-rutina; evolución del fallo | Hecho (umbrales provisionales, a ajustar con vídeo lateral) |
+| — | Un clip por tiro con su propio análisis; aro automático y canastas vistas | Hecho (aro probado solo con una canasta de pared y cámara en mano) |
 
 ## Instalación
 
@@ -242,6 +243,39 @@ python -m shotlab coach data/out/<sesión> --set coach.structural_rules=false
 
 - **Salida**: la sección `focus` de `report.json` contiene las prioridades, la evidencia (métrica, tiros afectados y valor frente a la línea base), los ejercicios y la rutina. El resumen del informe empieza por «Prioridad de la sesión».
 - **Visor**: la ficha de cada sesión tiene un bloque «Qué trabajar», con enlace a la publicación original de cada ejercicio. El perfil del jugador muestra si el fallo prioritario de la sesión anterior ha **mejorado, empeorado o se mantiene**, con la gráfica de su métrica.
+
+## Un clip por tiro
+
+Si un vídeo tiene varios tiros, al terminar `analyze` se corta cada uno **del vídeo original**: 5 s antes y 5 s después, cortando en el punto medio si se solapa con el siguiente. Cada clip se analiza **como una sesión propia**, en `data/out/<sesión>_tiro01`, `…_tiro02`, etc.
+
+```bash
+python -m shotlab clips data/out/<sesión>      # para un vídeo ya analizado (busca el original en data/videos/)
+python -m shotlab analyze video.mov -p Ana --no-clips
+```
+
+- El vídeo completo enlaza a sus clips, y cada clip a su vídeo. En la base de datos cuentan los clips, así que cada tiro cuenta una sola vez.
+- **Qué trabajar**:
+  - El vídeo completo mantiene las prioridades, porque un fallo se define por repetirse en varios tiros.
+  - Cada clip muestra «este tiro frente a tu forma habitual»: cada medida de ese tiro frente a la mediana de tus tiros anteriores, marcando las que se desvían y si coinciden (★) con la prioridad del vídeo completo.
+
+## Aro automático y canastas vistas
+
+Si no marcas el aro con `--hoop`, ShotLab lo busca solo con un detector de aros. Además recorre el vídeo buscando el **balón que atraviesa el aro**, con independencia de que se reconozca el tiro, lo que sirve también para tiros grabados desde detrás.
+
+- El aro se sigue aunque la cámara se mueva: se filtra por tamaño y por consenso de posición, y se interpola en el tiempo.
+- **Canasta**: el balón cruza el plano del aro hacia abajo y por dentro. **Fallo**: llega al aro bajando y no lo atraviesa.
+- Cada canasta se asocia al tiro detectado que la precede (`ball.basket_link_s`). Las que no tienen tiro se cuentan en el informe como «sin tiro detectado».
+
+**Modelo**: [E-BARD detection models](https://huggingface.co/GabrieleGiudici/E-BARD-detection-models) (YOLOv8n; clases balón, aro, jugador y árbitro), de Gabriele Giudici, con licencia **CC-BY-4.0**. Se usa la exportación **ONNX**, que no ejecuta código al cargarse; los `.pt` son *pickle* y no se usan. El modelo no va en git ni en la imagen. Para instalarlo:
+
+```bash
+B=https://huggingface.co/GabrieleGiudici/E-BARD-detection-models/resolve/main
+curl -L -o models/ebard_yolov8n.onnx $B/BODD_yolov8n_0001.onnx
+sha256sum models/ebard_yolov8n.onnx   # 5201171a4e76e770d26b52455981bdabc4595fc74dcf65cd664bcf73e634b230
+.venv/bin/pip install -e '.[ball]'     # incluye onnxruntime
+```
+
+Sin el modelo, todo funciona igual, pero sin aro automático. Con la canasta de pared de los primeros vídeos, el aro se detecta en 3 de cada 4 fotogramas, pero con confianza baja. Por eso el umbral es bajo (`ball.hoop_conf = 0.05`) y la consistencia temporal descarta los falsos positivos.
 
 ## Historial (SQLite)
 

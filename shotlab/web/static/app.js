@@ -138,7 +138,28 @@ function safeUrl(u) {
 function renderFocus(f) {
   if (!f) return null;
   const sec = el("section", { class: "focus", "aria-label": "Qué trabajar" }, el("h2", {}, "Qué trabajar"));
-  if (!f.priorities || !f.priorities.length) {
+  if (f.status === "tiro_individual") {
+    sec.querySelector("h2").textContent = "Este tiro frente a tu forma habitual";
+    sec.append(el("p", { class: "muted small" }, f.message));
+    if (f.parent_priority) {
+      sec.append(el("p", { class: "small" }, "Prioridad del vídeo completo: ",
+        el("strong", {}, f.parent_priority.name), f.parent_priority.orientative ? " (orientativo)" : ""));
+    }
+    const rows = (f.shot_review || []);
+    if (rows.length) {
+      sec.append(el("div", { class: "table-wrap" }, el("table", {},
+        el("thead", {}, el("tr", {}, el("th", {}, "Medida"), el("th", {}, "Este tiro"), el("th", {}, "Habitual"),
+          el("th", {}, ""))),
+        el("tbody", {}, rows.map((r) => el("tr", { class: r.deviates ? "" : "lowconf" },
+          el("td", {}, r.label + (r.is_parent_priority ? " ★" : "")),
+          el("td", {}, `${fmt(r.value, 2)}${r.unit === "°" ? "°" : r.unit ? " " + r.unit : ""}`),
+          el("td", {}, `${fmt(r.baseline, 2)} (${r.n_history} tiros)`),
+          el("td", {}, r.deviates ? el("span", { class: "st st-out" }, "✗ se desvía") : el("span", { class: "st st-ok" }, "✓"))))))));
+      sec.append(el("p", { class: "muted small" }, "★ = medida del fallo prioritario del vídeo completo."));
+    } else {
+      sec.append(el("p", { class: "muted small" }, "Aún no hay suficientes tiros anteriores para comparar."));
+    }
+  } else if (!f.priorities || !f.priorities.length) {
     sec.append(el("p", { class: f.status === "sin_fallos" ? "focus-ok" : "muted" },
       f.status === "sin_fallos" ? "✓ " + f.message : f.message || "Sin datos suficientes."));
   }

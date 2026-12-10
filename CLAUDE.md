@@ -25,6 +25,10 @@ Análisis de la mecánica de tiro en baloncesto a partir de vídeo del móvil. U
 5. Qué trabajar: fallo prioritario, ejercicios y mini-rutina (`faults.py`, `drills.py`, `coach.py`, comandos
    `drills` y `coach`, bloque en el visor y evolución del fallo en el perfil): hecho, con umbrales provisionales.
 
+6. Un clip por tiro (±5 s del original) analizado como sesión propia (`clips.py`); aro automático con el
+   modelo E-BARD en ONNX (CC-BY-4.0, en `models/`, fuera de git e imagen; NO usar los `.pt`, son pickle) y
+   canastas vistas con independencia del tiro (`ball.scan_baskets`): hecho.
+
 Fases 2, 3 y 5 pendientes de validar con vídeo lateral con trípode (ver README).
 
 ## Fase 5: decisiones

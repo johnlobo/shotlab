@@ -180,3 +180,15 @@ def test_priority_trend_states():
     assert priority_trend([s1], [_hist("s1", k, 0.3)])["status"] == "pendiente"
     # Sin prioridades en ninguna sesión
     assert priority_trend([_sess("s1", "2026-10-01", detected=[])], []) is None
+
+
+def test_single_shot_is_compared_with_history_not_judged():
+    hist = _history("coach_wrist_rise_lag_s", [-0.25, -0.24, -0.27, -0.26, -0.25])
+    shots = [_shot(1, coach_wrist_rise_lag_s=0.20, coach_knee_drive_at_release=0.01)]
+    rep = {"session": {"player": "Ana"}, "view_estimate": {"view": "side"}, "shots": shots}
+    f = build_focus(rep, hist, Config(), [])
+    assert f["status"] == "tiro_individual" and f["priorities"] == []
+    r = next(x for x in f["shot_review"] if x["signal"] == "coach_wrist_rise_lag_s")
+    assert r["deviates"] and r["fault_id"] == "timing_potencia" and r["n_history"] == 5
+    # Sin historial: sigue siendo insuficiente
+    assert build_focus(rep, [], Config(), [])["status"] == "insuficiente"

@@ -304,6 +304,31 @@ def _pattern_label(fault: Fault, cfg: CoachConfig) -> str:
 # ---------------------------------------------------------------------------------------
 
 
+def shot_review(shots: list[dict], history: list[dict], cc: CoachConfig) -> list[dict]:
+    """Cada métrica de cada tiro frente a la línea base del jugador (sin exigir repetición)."""
+    from shotlab.faults import FAULTS
+
+    out = []
+    for fault in FAULTS:
+        for sig in fault.signals:
+            hist = np.array([h["value"] for h in history if h["key"] == sig.key], float)
+            if hist.size < cc.min_shots:
+                continue
+            base = float(np.median(hist))
+            sd = max(robust_sd(hist), sig.min_delta / cc.z_threshold)
+            thr = max(cc.z_threshold * sd, sig.min_delta)
+            for s in shots:
+                v = (s.get("metrics") or {}).get(sig.key)
+                if v is None:
+                    continue
+                dev = sig.direction * (v - base)
+                out.append({"shot": s.get("index"), "fault_id": fault.id, "fault": fault.name, "signal": sig.key,
+                            "label": sig.label, "unit": sig.unit, "value": _r(v, sig.nd + 1),
+                            "baseline": _r(base, sig.nd + 1), "n_history": int(hist.size),
+                            "deviates": bool(dev > thr), "z": _r(dev / sd, 2)})
+    return out
+
+
 def _evidence_text(e: dict) -> str:
     if e["kind"] == "patron":
         return f"{e['label']}: {e['n_affected']} de {e['n_valid']} tiros."
@@ -320,6 +345,15 @@ def build_focus(report: dict, history: list[dict], cfg: Config, catalog: list | 
     cc = cfg.coach
     shots = [s for s in report.get("shots", []) if s.get("included", True)]
     focus: dict[str, Any] = {"version": 1, "disclaimer": DISCLAIMER, "n_shots": len(shots), "priorities": []}
+    if len(shots) < cc.min_shots and history:
+        # Un solo tiro (p. ej. un clip): no se puede hablar de fallos repetidos, pero sí de cómo se
+        # compara este tiro con la forma habitual del jugador.
+        focus["status"] = "tiro_individual"
+        focus["message"] = ("Un fallo se define por repetirse en varios tiros; aquí se compara este tiro con tu "
+                            "forma habitual (tus tiros anteriores).")
+        focus["shot_review"] = shot_review(shots, history, cc)
+        focus["checked"] = []
+        return focus
     if len(shots) < cc.min_shots:
         focus["status"] = "insuficiente"
         focus["message"] = (f"Solo hay {len(shots)} tiro(s) válido(s): hacen falta al menos {cc.min_shots} "
@@ -400,6 +434,15 @@ def coach_session(sdir: Path, cfg: Config, write: bool = True) -> dict:
                                     sdir.name, cfg.coach.baseline_sessions)
     catalog = load_catalog(cfg.coach.drills_path)
     focus = build_focus(report, history, cfg, catalog)
+    parent = ses.get("parent")
+    if parent and (sdir.parent / parent / "report.json").is_file():
+        pf = (json.loads((sdir.parent / parent / "report.json").read_text(encoding="utf-8")).get("focus") or {})
+        if pf.get("priorities"):
+            p0 = pf["priorities"][0]
+            focus["parent_priority"] = {"fault_id": p0["fault_id"], "name": p0["name"],
+                                        "orientative": p0.get("orientative", False)}
+            for r in focus.get("shot_review", []):
+                r["is_parent_priority"] = r["fault_id"] == p0["fault_id"]
     report["focus"] = focus
     report["observations"] = focus_observations(focus) + [
         o for o in report.get("observations", []) if o.get("kind") != "focus"]
@@ -434,6 +477,15 @@ def focus_observations(focus: dict) -> list[dict[str, str]]:
         if drills:
             txt += f" Ejercicios: {drills}."
         out.append({"level": "warn" if not p["orientative"] else "info", "text": txt, "kind": "focus"})
+    if focus.get("status") == "tiro_individual":
+        dev = [r for r in focus.get("shot_review", []) if r["deviates"]]
+        pp = focus.get("parent_priority")
+        txt = ("Este tiro frente a tu forma habitual: " + (
+            "se desvía en " + ", ".join(sorted({r["label"].lower() for r in dev})) if dev else "sin desviaciones claras")
+               + ".")
+        if pp and any(r.get("is_parent_priority") for r in dev):
+            txt += f" Coincide con la prioridad del vídeo completo ({pp['name'].lower()})."
+        out.append({"level": "warn" if dev else "ok", "text": txt, "kind": "focus"})
     if not out and focus.get("status") == "sin_fallos":
         out.append({"level": "ok", "text": "Prioridad de la sesión: ningún fallo claro que se repita; sigue igual.",
                     "kind": "focus"})
@@ -453,8 +505,11 @@ def _json_default(o: Any) -> Any:
 def format_focus(focus: dict) -> str:
     """Texto para la consola."""
     lines = ["", "Qué trabajar:"]
-    if focus.get("status") in ("insuficiente", "sin_fallos"):
+    if focus.get("status") in ("insuficiente", "sin_fallos", "tiro_individual"):
         lines.append(f"  · {focus.get('message')}")
+    for r in focus.get("shot_review", []):
+        if r["deviates"]:
+            lines.append(f"     - {r['label']}: {r['value']} frente a {r['baseline']} habitual ({r['fault'].lower()})")
     for i, p in enumerate(focus.get("priorities", []), start=1):
         rel = " (orientativo, fiabilidad baja)" if p["orientative"] else ""
         lines.append(f"  {i}. {p['name']}{rel}")
