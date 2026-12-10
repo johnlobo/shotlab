@@ -249,6 +249,44 @@ class SyncConfig:
 
 
 @dataclass
+class CoachConfig:
+    """Fase 5: feedback accionable. Todo es orientativo, no un diagnóstico."""
+
+    enabled: bool = True
+    drills_path: str = "data/drills.json"
+    min_shots: int = 3
+    """Con menos tiros válidos no se afirma ningún fallo."""
+    large_series: int = 10
+    min_frac_large: float = 0.4
+    """Con series de `large_series` tiros o más, el fallo debe afectar al menos a esta fracción (4 de cada 10)."""
+    min_frac_small: float = 0.5
+    """Con series más cortas, al menos a la mitad."""
+    z_threshold: float = 1.5
+    """Desviaciones (robustas, del propio jugador) que debe separarse un tiro de su línea base."""
+    baseline_min_shots: int = 4
+    """Tiros mínimos en sesiones anteriores para usar el historial como línea base."""
+    baseline_sessions: int = 6
+    """Sesiones anteriores (las más recientes) que forman la línea base."""
+    baseline_prefer_made: bool = True
+    """Si hay resultado, la línea base sale de los tiros acertados."""
+    max_priorities: int = 2
+    min_reliability: float = 0.75
+    """Por debajo, la prioridad se presenta como orientativa (fiabilidad baja)."""
+    structural_rules: bool = True
+    """Signos físicos que no dependen de la línea base (detectan fallos presentes en todos los tiros)."""
+    timing_lag_s: float = 0.05
+    """Patrón de timing: la muñeca empieza a subir más de esto después de que las rodillas empiecen a estirarse…"""
+    timing_knee_drive_max: float = 0.2
+    """…y en el release queda menos de esta fracción del empuje de rodillas."""
+    behind_head_torso: float = 0.15
+    """Patrón: muñeca más de esto (torsos) por detrás de la línea de la nariz durante la subida."""
+    child_height_cm: float = 160.0
+    """Por debajo de esta estatura, un tiro corto puede ser falta de fuerza: se añade una nota de cautela."""
+    routine_min: float = 10.0
+    max_drills: int = 3
+
+
+@dataclass
 class StorageConfig:
     enabled: bool = True
     """Volcar cada sesión analizada a SQLite al terminar (si falla, el análisis no se pierde)."""
@@ -267,6 +305,7 @@ class Config:
     storage: StorageConfig = field(default_factory=StorageConfig)
     ball: BallConfig = field(default_factory=BallConfig)
     sync: SyncConfig = field(default_factory=SyncConfig)
+    coach: CoachConfig = field(default_factory=CoachConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)

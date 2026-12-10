@@ -277,6 +277,24 @@ def hoop_grid(
                f"  python -m shotlab reanalyze {session_dir} --hoop x,y,diámetro")
 
 
+@app.command()
+def coach(
+    session_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Carpeta de una sesión analizada."),
+    config_file: Optional[Path] = typer.Option(None, "--config", exists=True),
+    overrides: list[str] = typer.Option([], "--set", help="seccion.campo=valor (p. ej. coach.z_threshold=2)."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Mostrar el resultado sin escribir nada."),
+) -> None:
+    """Genera o regenera el feedback (qué trabajar y ejercicios) de una sesión, sin recalcular la pose."""
+    from shotlab.coach import coach_session, format_focus
+
+    cfg = build_config(config_file, overrides)
+    try:
+        focus = coach_session(session_dir, cfg, write=not dry_run)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    typer.echo(format_focus(focus))
+
+
 drills_app = typer.Typer(help="Catálogo de ejercicios (fase 5).", no_args_is_help=True)
 app.add_typer(drills_app, name="drills")
 

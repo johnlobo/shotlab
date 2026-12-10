@@ -62,6 +62,7 @@ def synthetic_shots(
     elbow_set: float = 60.0,
     elbow_release: float = 172.0,
     shoulder_half_width: float = 0.08,
+    knee_lead_s: float = 0.0,
 ) -> tuple[pd.DataFrame, list[ShotTruth]]:
     """`shoulder_half_width` (en torsos): 0.08 ≈ vista lateral; 0.4 ≈ vista frontal."""
     duration = duration or (max(release_times) + 1.5)
@@ -74,7 +75,10 @@ def synthetic_shots(
     lift = np.zeros(n)
     truths = []
     for tr in release_times:
-        knee_k = [(tr - 0.75, 170), (tr - 0.30, knee_min), (tr - 0.02, 172), (tr + 0.30, 172), (tr + 0.70, 170)]
+        # knee_lead_s > 0: las piernas se flexionan y se estiran antes (terminan antes de que suba el balón)
+        kl = knee_lead_s
+        knee_k = [(tr - 0.75 - kl, 170), (tr - 0.30 - kl, knee_min), (tr - 0.02 - kl, 172), (tr + 0.30, 172),
+                  (tr + 0.70, 170)]
         arm_k = [(tr - 0.65, 30), (tr - 0.20, 100), (tr, 150), (tr + 0.40, 150), (tr + 0.90, 30)]
         elb_k = [(tr - 0.65, 80), (tr - 0.20, elbow_set), (tr, elbow_release), (tr + 0.40, elbow_release),
                  (tr + 0.90, 80)]
@@ -84,7 +88,7 @@ def synthetic_shots(
             arr[m] = r[m]
         jm = (t >= tr - 0.1) & (t <= tr + 0.3)
         lift[jm] = 0.15 * T * np.sin(np.pi * (t[jm] - (tr - 0.1)) / 0.4)
-        truths.append(ShotTruth(tr, tr - 0.30, knee_min, elbow_set, elbow_release))
+        truths.append(ShotTruth(tr, tr - 0.30 - kl, knee_min, elbow_set, elbow_release))
 
     f = 1 if facing >= 0 else -1
     x0, floor = 600.0, 900.0

@@ -307,3 +307,28 @@ def player_shot_values(db_path: str | Path, player_id: int, keys: list[str]) -> 
                 WHERE se.player_id = ? AND m.key IN ({','.join('?' * len(keys))})
                 ORDER BY se.recorded_at, se.session_dir, sh.idx"""
         return [dict(r) for r in con.execute(q, [player_id, *keys])]
+
+
+def player_metric_history(db_path: str | Path, player: str, keys: list[str], before: str | None,
+                          exclude_session: str | None, last_sessions: int = 6) -> list[dict[str, Any]]:
+    """Valores por tiro de sesiones ANTERIORES de un jugador (línea base del coach, fase 5).
+
+    Solo tiros incluidos y con valor. Devuelve dicts con session_dir, recorded_at, key, value, made.
+    """
+    if not keys:
+        return []
+    with connect_ro(db_path) as con:
+        if con is None:
+            return []
+        sess = [r["id"] for r in con.execute(
+            """SELECT se.id FROM sessions se JOIN players p ON p.id = se.player_id
+               WHERE p.name = ? AND se.session_dir != ? AND (? IS NULL OR se.recorded_at < ?)
+               ORDER BY se.recorded_at DESC LIMIT ?""",
+            (player, exclude_session or "", before, before, last_sessions))]
+        if not sess:
+            return []
+        q = f"""SELECT se.session_dir, se.recorded_at, m.key, m.value, sh.made
+                FROM sessions se JOIN shots sh ON sh.session_id = se.id AND sh.included = 1
+                JOIN metrics m ON m.shot_id = sh.id AND m.value IS NOT NULL
+                WHERE se.id IN ({','.join('?' * len(sess))}) AND m.key IN ({','.join('?' * len(keys))})"""
+        return [dict(r) for r in con.execute(q, [*sess, *keys])]
