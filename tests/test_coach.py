@@ -115,3 +115,32 @@ def test_minority_deviation_and_non_side_view_are_not_asserted():
     rep = {"session": {}, "view_estimate": {"view": "diagonal"}, "shots": shots}
     p = build_focus(rep, hist, Config(), [])["priorities"][0]
     assert p["fault_id"] == "arco_plano" and p["orientative"] and p["headline"].startswith("Posible")
+
+
+def test_focus_observations_go_first_and_are_not_duplicated(tmp_path):
+    import json
+
+    import pandas as pd
+
+    from shotlab.coach import coach_session
+
+    rep = synthetic_report(knee_lead_s=0.45)
+    # Sesión mínima en disco: report + series (coach no recalcula la pose)
+    cfg = Config()
+    df, _ = synthetic_shots(fps=60, release_times=RELEASES, noise_px=1.0, knee_lead_s=0.45)
+    sm, _ = smooth_keypoints(df, 60, cfg.signals)
+    sc = body_scale(sm, cfg.metrics)
+    compute_angles(sm, "right", sc, 60, cfg.signals).to_parquet(tmp_path / "angles.parquet")
+    sm.to_parquet(tmp_path / "keypoints_smooth.parquet")
+    rep["observations"] = [{"level": "info", "text": "6 tiros detectados."}]
+    (tmp_path / "report.json").write_text(json.dumps(rep))
+    cfg.storage.enabled = False
+    cfg.coach.drills_path = str(EXAMPLE)
+    for _ in range(2):  # regenerar no duplica
+        coach_session(tmp_path, cfg)
+    out = json.loads((tmp_path / "report.json").read_text())
+    kinds = [o.get("kind") for o in out["observations"]]
+    assert kinds[0] == "focus" and kinds.count("focus") == 1
+    assert "desconexión" in out["observations"][0]["text"].lower()
+    assert out["observations"][1]["text"] == "6 tiros detectados."
+    assert out["focus"]["priorities"][0]["fault_id"] == "timing_potencia"

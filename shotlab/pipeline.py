@@ -289,6 +289,16 @@ def analyze_keypoints(
             save_session_dir(cfg.storage.db_path, sdir)
         except Exception as e:  # la base de datos es un volcado: no debe perder el análisis
             say(f"  ⚠ No se pudo guardar en {cfg.storage.db_path}: {e} (se puede rehacer con 'db sync')")
+    # Fase 5: qué trabajar (fallo prioritario, ejercicios y mini-rutina). Si falla, el análisis sigue.
+    if cfg.coach.enabled:
+        from shotlab.coach import coach_session, format_focus
+
+        try:
+            focus = coach_session(sdir, cfg)
+            say(format_focus(focus))
+            report = json.loads((sdir / "report.json").read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001
+            say(f"  ⚠ No se pudo generar el feedback (coach): {e}")
     if cfg.render.enabled:
         from shotlab.render import render_overlay
 

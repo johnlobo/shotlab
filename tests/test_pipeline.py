@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import shutil
 import subprocess
 
@@ -101,6 +102,7 @@ def test_end_to_end_with_refinement(tmp_path, monkeypatch):
     cfg = Config()
     cfg.metrics.height_cm = 150
     cfg.storage.db_path = str(tmp_path / "shotlab.db")
+    cfg.coach.drills_path = str(Path(__file__).resolve().parent.parent / "drills.example.json")
     cfg.ball.hoop = fake.hoop_for(truth[0].release_t)
     sdir = run_analysis(video, "Ána Pérez", tmp_path / "out", cfg, write_csv=True)
 
@@ -133,6 +135,12 @@ def test_end_to_end_with_refinement(tmp_path, monkeypatch):
     assert (sdir / "ball_detections.parquet").exists()
     assert json.loads((sdir / "session.json").read_text())["hoop"] is not None
     calls = fake.calls
+
+    # Fase 5: el feedback se genera solo al final del análisis
+    rep = json.loads((sdir / "report.json").read_text())
+    assert rep["focus"]["status"] in ("sin_fallos", "con_prioridades", "insuficiente")
+    assert "coach_wrist_rise_lag_s" in rep["shots"][0]["metrics"]
+    assert rep["observations"][0].get("kind") == "focus" or rep["focus"]["status"] == "insuficiente"
 
     raw = pd.read_parquet(sdir / "keypoints_raw.parquet")
     assert (raw["frame"] % 4 == 0).all()

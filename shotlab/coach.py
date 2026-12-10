@@ -401,6 +401,8 @@ def coach_session(sdir: Path, cfg: Config, write: bool = True) -> dict:
     catalog = load_catalog(cfg.coach.drills_path)
     focus = build_focus(report, history, cfg, catalog)
     report["focus"] = focus
+    report["observations"] = focus_observations(focus) + [
+        o for o in report.get("observations", []) if o.get("kind") != "focus"]
     if write:
         rep_path.write_text(json.dumps(report, indent=2, ensure_ascii=False, default=_json_default),
                             encoding="utf-8")
@@ -420,6 +422,22 @@ def coach_session(sdir: Path, cfg: Config, write: bool = True) -> dict:
             except Exception as e:  # noqa: BLE001 - la BD es un volcado
                 focus.setdefault("warnings", []).append(f"No se pudo guardar en la base de datos: {e}")
     return focus
+
+
+def focus_observations(focus: dict) -> list[dict[str, str]]:
+    """Líneas de "Prioridad de la sesión" para el resumen del informe (van al principio)."""
+    out = []
+    for i, p in enumerate(focus.get("priorities", []), start=1):
+        rel = " (orientativo)" if p["orientative"] else ""
+        drills = ", ".join(d["name"] for d in p["drills"][:2])
+        txt = f"Prioridad {i} de la sesión: {p['name'].lower()}{rel}. " + (p["evidence_text"][0] if p["evidence_text"] else "")
+        if drills:
+            txt += f" Ejercicios: {drills}."
+        out.append({"level": "warn" if not p["orientative"] else "info", "text": txt, "kind": "focus"})
+    if not out and focus.get("status") == "sin_fallos":
+        out.append({"level": "ok", "text": "Prioridad de la sesión: ningún fallo claro que se repita; sigue igual.",
+                    "kind": "focus"})
+    return out
 
 
 def _json_default(o: Any) -> Any:
