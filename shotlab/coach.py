@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import math
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +70,12 @@ def coach_features(shot: dict, smooth: pd.DataFrame, ang: pd.DataFrame, side: st
     tr = shot["release"]["t"]
     t0 = shot["start"]["t"]
     te = shot["end"]["t"]
+    with warnings.catch_warnings():  # filas sin hombros o tobillos visibles: NaN, sin ruido en consola
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        return _coach_features(shot, smooth, ang, side, facing, view, hoop, t, ts, T, tl, tr, t0, te)
+
+
+def _coach_features(shot, smooth, ang, side, facing, view, hoop, t, ts, T, tl, tr, t0, te):
     out: dict[str, float | None] = {}
 
     # --- timing_potencia ---
