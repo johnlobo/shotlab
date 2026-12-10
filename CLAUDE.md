@@ -52,7 +52,7 @@ sin rutas que escriban o borren y con la lista cerrada de ficheros servidos.
 - CI (`.github/workflows/ci.yml`): pytest en cada push/PR a `main`.
 - Release (`release.yml`): al publicar una release de GitHub construye la imagen y la despliega con
   `deploy-app shotlab` por SSH. Publica con `gh release create vX.Y.Z --generate-notes` (lo hace el usuario
-  o una sesión con GitHub). Versión actual: v0.4.0.
+  o una sesión con GitHub). Versión actual: v0.5.0.
 - Si falla el pull por red, repetir en vps1: `~/bin/deploy-app shotlab`.
 - Archivos de servidor en el repo: `deploy/compose.yml` y `deploy/Caddyfile.snippet`.
 
