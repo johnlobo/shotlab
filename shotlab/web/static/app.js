@@ -127,6 +127,52 @@ async function renderList() {
   app.replaceChildren(...parts);
 }
 
+function safeUrl(u) {
+  // Solo enlaces http(s) a la publicación original; nada de javascript: ni rutas relativas
+  try { const x = new URL(u); return x.protocol === "https:" || x.protocol === "http:" ? x.href : null; }
+  catch (e) { return null; }
+}
+
+function renderFocus(f) {
+  if (!f) return null;
+  const sec = el("section", { class: "focus", "aria-label": "Qué trabajar" }, el("h2", {}, "Qué trabajar"));
+  if (!f.priorities || !f.priorities.length) {
+    sec.append(el("p", { class: f.status === "sin_fallos" ? "focus-ok" : "muted" },
+      f.status === "sin_fallos" ? "✓ " + f.message : f.message || "Sin datos suficientes."));
+  }
+  (f.priorities || []).forEach((p, i) => {
+    const card = el("article", { class: "focus-card" + (p.orientative ? " orientative" : "") },
+      el("div", { class: "focus-head" },
+        el("span", { class: "focus-num", "aria-hidden": "true" }, String(i + 1)),
+        el("strong", {}, p.name),
+        p.orientative ? el("span", { class: "badge grey", title: "Fiabilidad baja: tómalo como una pista" }, "orientativo") : null),
+      el("p", { class: "small" }, p.why),
+      p.evidence_text && p.evidence_text.length ? el("ul", { class: "focus-ev small" }, p.evidence_text.map((t) => el("li", {}, t))) : null,
+      p.notes && p.notes.length ? el("ul", { class: "focus-notes small" }, p.notes.map((t) => el("li", {}, "⚠ " + t))) : null);
+    if (p.drills && p.drills.length) {
+      card.append(el("h3", {}, "Ejercicios"), el("ol", { class: "drills" }, p.drills.map((dr) => {
+        const url = safeUrl(dr.source_url);
+        return el("li", {},
+          el("strong", {}, dr.name), el("span", { class: "muted small" },
+            ` · ${fmt(dr.duration_min, 0)} min · ${dr.level}${dr.home_friendly ? " · en casa" : ""}${dr.needs_hoop ? " · con aro" : ""}`),
+          dr.draft ? el("span", { class: "badge grey" }, "borrador") : null,
+          dr.steps ? el("div", { class: "small" }, dr.steps) : null,
+          url ? el("div", { class: "small" }, el("a", { href: url, target: "_blank", rel: "noopener noreferrer" },
+            "Ver la publicación original ↗")) : null);
+      })));
+    } else {
+      card.append(el("p", { class: "muted small" }, "Sin ejercicios en el catálogo para este fallo (python -m shotlab drills build)."));
+    }
+    sec.append(card);
+  });
+  if (f.routine && f.routine.blocks) {
+    sec.append(el("div", { class: "routine" }, el("h3", {}, `Mini-rutina de ${fmt(f.routine.total_min, 0)} minutos`),
+      el("ol", {}, f.routine.blocks.map((b) => el("li", {}, el("span", { class: "routine-min" }, `${fmt(b.min, 1)}′`), " ", b.what)))));
+  }
+  sec.append(el("p", { class: "muted small" }, f.disclaimer || ""));
+  return sec;
+}
+
 function shortDate(iso) {
   const d = new Date(iso);
   return isNaN(d) ? (iso || "") : d.toLocaleDateString("es-ES", { day: "numeric", month: "short" });
@@ -307,6 +353,9 @@ async function renderSession(id) {
           el("span", { class: "sr-only" }, OBS_LABEL[o.level] + ": "),
           el("span", {}, o.text))))));
   }
+
+  const focusBlock = renderFocus(d.focus);
+  if (focusBlock) parts.splice(d.observations && d.observations.length ? 4 : 3, 0, focusBlock);
 
   parts.push(el("h2", {}, `Métricas por tiro (${shots.length})`));
   if (!shots.length) {

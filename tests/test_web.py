@@ -177,3 +177,17 @@ def test_players_api_without_db_and_no_write_routes(results):
         assert getattr(c, method)("/api/players").status_code == 405
         assert getattr(c, method)(f"/api/sessions/{sid}").status_code == 405
     assert c.get("/static/charts.js").status_code == 200
+
+
+def test_session_api_passes_focus(results):
+    root, sid = results
+    d = root / sid
+    rep = {"session": {"player": "Ana"}, "shots": [], "observations": [],
+           "focus": {"status": "con_prioridades", "priorities": [
+               {"fault_id": "timing_potencia", "name": "X", "drills": [
+                   {"id": "a", "name": "Ej", "source_url": "https://example.org/p/1"}]}]}}
+    (d / "report.json").unlink()  # el fixture lo dejaba como enlace simbólico hacia fuera
+    (d / "report.json").write_text(json.dumps(rep))
+    r = TestClient(create_app(root)).get(f"/api/sessions/{sid}").json()
+    assert r["focus"]["priorities"][0]["fault_id"] == "timing_potencia"
+    assert r["focus"]["priorities"][0]["drills"][0]["source_url"] == "https://example.org/p/1"
