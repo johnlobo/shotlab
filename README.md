@@ -13,8 +13,9 @@ Todo el procesado se hace **en este servidor**, en CPU y por lotes. Los vídeos 
 | 1 | SQLite (historial por jugador) | Hecho |
 | 1 | Visor web de solo lectura | Hecho |
 | 2 | Balón (YOLO), release por separación del balón, ángulo y velocidad de salida, acierto | Hecho (pendiente de validar con vídeo lateral y trípode) |
-| 3 | Varias cámaras, sincronización por audio y release | Diseño preparado (`camera`, `audio.wav`) |
+| 3 | Varias cámaras: sincronización por palmada y releases, informe y vídeo combinados | Hecho (pendiente de probar con una grabación real con dos móviles) |
 | 4 | Web con perfiles de jugador, historial y gráficas de evolución (solo lectura) | Hecho |
+| 5 | Qué trabajar: fallo prioritario, ejercicios y mini-rutina; evolución del fallo | Hecho (umbrales provisionales, a ajustar con vídeo lateral) |
 
 ## Instalación
 
@@ -187,6 +188,60 @@ python -m shotlab sync data/out/<sesión_lateral> data/out/<sesión_frontal>
   - `combined.mp4`: las cámaras sincronizadas lado a lado si son verticales, o una encima de otra si son horizontales.
 - **Visor**: el grupo aparece como «N cámaras sincronizadas», con enlaces a la sesión de cada cámara.
 - **Base de datos**: guarda en cada cámara su grupo y su desfase. El grupo no cuenta como sesión aparte, para no duplicar tiros.
+
+## Fase 5: qué trabajar
+
+Después de cada análisis, ShotLab busca el **fallo de técnica más relevante** del jugador y le propone 2 o 3 ejercicios y una **mini-rutina de unos 10 minutos**. En la siguiente sesión se vuelve a medir, y el perfil del jugador muestra si ese fallo ha mejorado. Es **orientativo, no un diagnóstico**.
+
+### Catálogo de ejercicios
+
+El catálogo vive en `data/drills.json`, **fuera de git y de la imagen**, y se genera a partir de tus publicaciones guardadas:
+
+```bash
+python -m shotlab drills build --source /ruta/a/data.json     # borrador (no pisa uno existente sin --force)
+python -m shotlab drills list --fault timing_potencia [--home]
+python -m shotlab drills check                               # valida campos, ids, fallos y niveles
+```
+
+- El borrador elige, para cada fallo, publicaciones de tiro por etiqueta y palabras clave.
+- La descripción de cada ejercicio (`steps`) se escribe **a mano y con palabras propias**, nunca copiada de la publicación. Mientras no está revisado, el ejercicio lleva `draft: true`.
+- `drills.example.json` muestra el formato con tres ejercicios inventados.
+
+### Fallos que se detectan
+
+| Fallo | Cómo se mide | Vista fiable |
+|---|---|---|
+| `timing_potencia`: piernas y brazos desconectados (tiro corto) | retraso de la subida de la muñeca respecto al inicio de la extensión de rodillas; empuje de rodillas que queda en el release | lateral |
+| `arco_plano`: tiro plano | ángulo de salida del balón; inclinación del tronco en el release | lateral |
+| `balon_lejos_cuerpo`: balón lejos del cuerpo o detrás de la cabeza | separación muñeca-hombros en la subida; muñeca por detrás de la línea de la nariz | lateral |
+| `equilibrio_caida`: desequilibrio al caer | desplazamiento de los tobillos entre el inicio y el final del tiro | lateral o diagonal |
+| `codo_alineacion`: codo abierto | separación lateral codo-muñeca en el armado; codo en el set point | frontal |
+| `desvio_lateral`: posible mano guía | desvío del cruce del balón respecto al centro del aro | frontal o trasera (siempre orientativo) |
+
+### Cómo decide (`[coach]` en `config.py`)
+
+- Cada métrica se compara con la **línea base del propio jugador**: la mediana de sus mejores tiros (los acertados, si hay resultado) de sesiones anteriores o, si no hay historial, de la propia sesión. No se usan rangos ideales universales.
+- Un fallo solo cuenta si afecta a **varios tiros**: 4 de cada 10 en series de 10 o más, o la mitad en series más cortas. Además, cada tiro tiene que separarse más de `z_threshold` desviaciones robustas del jugador.
+- Con menos de `min_shots` tiros válidos (3) no se afirma nada.
+- **Patrones físicos** (`structural_rules`): sirven para fallos que están en *todos* los tiros, que la línea base propia no puede detectar. Son dos: que las piernas terminen de empujar antes de que suba la muñeca, y que la muñeca quede por detrás de la cabeza.
+- Como mucho hay **2 prioridades**, ordenadas por impacto y fiabilidad. Si la vista no es la adecuada, la prioridad se marca como *orientativa*.
+- El punto de elevación del balón no se marca como fallo, porque depende de la situación.
+- Por debajo de `child_height_cm` (160 cm) se añade una nota: en niños, un tiro corto puede ser falta de fuerza y no de técnica.
+
+Los umbrales son **provisionales**: hasta ahora solo se han probado con vídeo diagonal a 30 fps.
+
+### Uso
+
+`coach` se ejecuta solo al final de `analyze` y `reanalyze`. Para regenerarlo sin recalcular la pose:
+
+```bash
+python -m shotlab coach data/out/<sesión>            # escribe focus en report.json y analysis.json
+python -m shotlab coach data/out/<sesión> --dry-run  # solo muestra el resultado
+python -m shotlab coach data/out/<sesión> --set coach.structural_rules=false
+```
+
+- **Salida**: la sección `focus` de `report.json` contiene las prioridades, la evidencia (métrica, tiros afectados y valor frente a la línea base), los ejercicios y la rutina. El resumen del informe empieza por «Prioridad de la sesión».
+- **Visor**: la ficha de cada sesión tiene un bloque «Qué trabajar», con enlace a la publicación original de cada ejercicio. El perfil del jugador muestra si el fallo prioritario de la sesión anterior ha **mejorado, empeorado o se mantiene**, con la gráfica de su métrica.
 
 ## Historial (SQLite)
 

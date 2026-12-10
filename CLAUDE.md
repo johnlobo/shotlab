@@ -22,7 +22,21 @@ Análisis de la mecánica de tiro en baloncesto a partir de vídeo del móvil. U
 4. Web con perfiles de jugador, historial y gráficas de evolución (solo lectura sobre `shotlab.db`, `mode=ro`;
    gráficas SVG en el navegador, `shotlab/web/static/charts.js`): hecho.
 
-Fases 2 y 3 pendientes de validar con vídeo lateral con trípode (ver README).
+5. Qué trabajar: fallo prioritario, ejercicios y mini-rutina (`faults.py`, `drills.py`, `coach.py`, comandos
+   `drills` y `coach`, bloque en el visor y evolución del fallo en el perfil): hecho, con umbrales provisionales.
+
+Fases 2, 3 y 5 pendientes de validar con vídeo lateral con trípode (ver README).
+
+## Fase 5: decisiones
+- Línea base = mejores tiros del propio jugador (acertados si hay resultado) en sesiones anteriores, o la
+  propia sesión. Sin rangos ideales universales: las publicaciones no dan números fiables.
+- Un fallo exige afectar a 4 de cada 10 tiros (o la mitad en series cortas) y superar `z_threshold`
+  desviaciones robustas; mínimo `min_shots`; como mucho 2 prioridades; orientativo si la vista no sirve.
+- Patrones físicos (`coach.structural_rules`) para fallos presentes en todos los tiros: provisionales
+  hasta tener más vídeos.
+- El punto de elevación del balón no es un fallo. Nota de cautela para niños (`child_height_cm`).
+- `coach` lee los ficheros de la sesión (no recalcula la pose) y añade métricas `coach_*` a los tiros, que
+  la base de datos guarda como línea base futura.
 
 ## Fase 4: alcance acordado
 Solo lectura ampliada sobre `shotlab.db` (perfiles, historial por jugador, evolución de métricas), dentro
@@ -41,5 +55,8 @@ sin rutas que escriban o borren y con la lista cerrada de ficheros servidos.
 ## Reglas
 - El historial es público: no incluir nombres reales de los niños, vídeos, rutas con datos ni credenciales
   (usa nombres de ejemplo como Ana y Pablo).
+- **Catálogo de ejercicios:** `data/drills.json` se genera de las publicaciones guardadas del usuario y
+  NUNCA va a git ni a la imagen (ni textos copiados, ni transcripciones, ni enlaces a sus guardados). En el
+  repo solo `drills.example.json` con ejemplos inventados. Los `steps` se escriben con palabras propias.
 - Umbrales en `shotlab/config.py`, sobreescribibles por CLI (`--set seccion.campo=valor`).
 - Cambios pequeños con commits por hito y tests con datos sintéticos.
