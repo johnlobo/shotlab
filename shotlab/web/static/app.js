@@ -210,6 +210,33 @@ async function renderPlayer(id) {
         hDelta ? `${hDelta > 0 ? "+" : ""}${fmt(hDelta, 0)} cm desde ${shortDate(h[0].date)}` : null)),
   ];
 
+  // Fase 5: ¿mejoró el fallo prioritario de la sesión anterior?
+  const tr = d.focus_trend;
+  if (tr) {
+    const icon = { mejorado: ["✓", "st-ok"], empeorado: ["✗", "st-out"], se_mantiene: ["=", "st-near"],
+      pendiente: ["·", "st-approx"], sin_datos: ["?", "st-approx"] }[tr.status] || ["·", "st-approx"];
+    const card = el("section", { class: "focus trend", "aria-label": "Evolución del fallo prioritario" },
+      el("h2", {}, "Fallo prioritario"),
+      el("p", {}, el("span", { class: "st " + icon[1], "aria-hidden": "true" }, icon[0]), " ", tr.text,
+        tr.orientative ? el("span", { class: "badge grey" }, "orientativo") : null),
+      el("p", { class: "muted small" }, tr.to_date
+        ? `Prioridad marcada el ${fmtDate(tr.from_date)} y medida de nuevo el ${fmtDate(tr.to_date)}.`
+        : `Prioridad marcada el ${fmtDate(tr.from_date)}.`));
+    const rows = (d.focus_trend_history || []);
+    if (rows.length) {
+      const order = new Map(d.sessions.map((s, i) => [s.session_dir, i]));
+      const pts = rows.slice().sort((a, b) => (order.get(a.session_dir) ?? 0) - (order.get(b.session_dir) ?? 0))
+        .map((r) => ({ label: shortDate(r.recorded_at), tooltipTitle: fmtDate(r.recorded_at), mean: r.mean, sd: r.sd,
+          n: r.n, approx: r.n_approx > 0 }));
+      const unit = tr.unit === "°" ? "°" : tr.unit;
+      card.append(evolutionChart({ title: tr.label + (tr.unit && tr.unit !== "°" ? ` (${tr.unit})` : ""),
+        unit, nd: tr.nd, points: pts }));
+      card.append(el("p", { class: "muted small" }, tr.direction > 0
+        ? "Para este fallo, cuanto más bajo, mejor." : "Para este fallo, cuanto más alto, mejor."));
+    }
+    parts.push(card);
+  }
+
   // Evolución: una gráfica por métrica con datos
   const sessIndex = new Map(d.sessions.map((s, i) => [s.session_dir, i]));
   const labels = d.sessions.map((s, i) => {

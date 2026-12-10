@@ -144,3 +144,39 @@ def test_focus_observations_go_first_and_are_not_duplicated(tmp_path):
     assert "desconexión" in out["observations"][0]["text"].lower()
     assert out["observations"][1]["text"] == "6 tiros detectados."
     assert out["focus"]["priorities"][0]["fault_id"] == "timing_potencia"
+
+
+def _sess(name, date, prio=None, detected=None):
+    focus = None
+    if prio is not None or detected is not None:
+        focus = {"priorities": [] if prio is None else [
+            {"fault_id": prio, "orientative": False,
+             "evidence": [{"kind": "patron", "signal": prio}]}],
+            "checked": [{"fault_id": f, "status": "detectado"} for f in (detected or [])]}
+    return {"session_dir": name, "recorded_at": date, "focus": focus}
+
+
+def _hist(name, key, mean):
+    return {"session_dir": name, "key": key, "mean": mean, "sd": 0.05, "n": 5, "n_approx": 0}
+
+
+def test_priority_trend_states():
+    from shotlab.coach import priority_trend
+
+    k = "coach_wrist_rise_lag_s"
+    s1 = _sess("s1", "2026-10-01", prio="timing_potencia", detected=["timing_potencia"])
+    # Mejora: el retraso baja de 0,30 a 0,05 s y ya no se detecta
+    t = priority_trend([s1, _sess("s2", "2026-10-08", detected=[])], [_hist("s1", k, 0.30), _hist("s2", k, 0.05)])
+    assert t["status"] == "mejorado" and "0,30 → 0,05" in t["text"]
+    # Empeora
+    t = priority_trend([s1, _sess("s2", "2026-10-08", detected=["timing_potencia"])],
+                       [_hist("s1", k, 0.20), _hist("s2", k, 0.40)])
+    assert t["status"] == "empeorado"
+    # Se mantiene
+    t = priority_trend([s1, _sess("s2", "2026-10-08", detected=["timing_potencia"])],
+                       [_hist("s1", k, 0.30), _hist("s2", k, 0.31)])
+    assert t["status"] == "se_mantiene"
+    # La prioridad es de la última sesión: pendiente de medir
+    assert priority_trend([s1], [_hist("s1", k, 0.3)])["status"] == "pendiente"
+    # Sin prioridades en ninguna sesión
+    assert priority_trend([_sess("s1", "2026-10-01", detected=[])], []) is None

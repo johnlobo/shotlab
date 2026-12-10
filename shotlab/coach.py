@@ -470,3 +470,66 @@ def format_focus(focus: dict) -> str:
                      + " · ".join(f"{b['min']:g}' {b['what'][:40]}" for b in r["blocks"]))
     lines.append(f"  {focus.get('disclaimer', DISCLAIMER)}")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------------------
+# Evolución del fallo prioritario entre sesiones (perfil del jugador, fase 4 + 5)
+# ---------------------------------------------------------------------------------------
+
+
+def priority_trend(sessions: list[dict], history: list[dict]) -> dict | None:
+    """¿Ha mejorado el fallo prioritario de una sesión en la siguiente?
+
+    `sessions`: [{session_dir, recorded_at, focus}] en orden cronológico.
+    `history`: filas de `storage.history` (media por sesión y métrica).
+    Compara la última sesión con la anterior que tenía una prioridad. Si la prioridad es
+    de la última sesión, devuelve el estado "pendiente" (se medirá en la próxima).
+    """
+    from shotlab.faults import FAULT_BY_ID
+
+    with_prio = [s for s in sessions if (s.get("focus") or {}).get("priorities")]
+    if not with_prio:
+        return None
+    src = with_prio[-1]
+    later = [s for s in sessions if s["recorded_at"] > src["recorded_at"]
+             or (s["recorded_at"] == src["recorded_at"] and s["session_dir"] > src["session_dir"])]
+    prio = src["focus"]["priorities"][0]
+    fault = FAULT_BY_ID.get(prio["fault_id"])
+    if fault is None:
+        return None
+    # La métrica a seguir: la primera de la evidencia con línea base, o la primera señal del fallo con datos
+    keys = [e["signal"] for e in prio.get("evidence", []) if e.get("kind") == "linea_base"]
+    keys += [s.key for s in fault.signals]
+    by = {(h["session_dir"], h["key"]): h for h in history}
+    sig = next((s for k in keys for s in fault.signals if s.key == k
+                and (src["session_dir"], k) in by), None) or fault.signals[0]
+    out = {"fault_id": fault.id, "name": fault.name, "from_session": src["session_dir"],
+           "from_date": src["recorded_at"], "signal": sig.key, "label": sig.label, "unit": sig.unit,
+           "nd": sig.nd, "direction": sig.direction, "orientative": prio.get("orientative", False)}
+    if not later:
+        return {**out, "status": "pendiente",
+                "text": f"Prioridad actual: {fault.name.lower()}. Se verá si mejora en la próxima sesión."}
+    dst = later[-1]
+    still = any(c.get("fault_id") == fault.id and c.get("status") == "detectado"
+                for c in (dst.get("focus") or {}).get("checked", []))
+    prev_v = (by.get((src["session_dir"], sig.key)) or {}).get("mean")
+    last_v = (by.get((dst["session_dir"], sig.key)) or {}).get("mean")
+    out.update(to_session=dst["session_dir"], to_date=dst["recorded_at"], prev_value=prev_v, last_value=last_v,
+               still_detected=still)
+    if prev_v is None or last_v is None:
+        status = "mejorado" if (dst.get("focus") or {}).get("checked") and not still else "sin_datos"
+    else:
+        change = sig.direction * (last_v - prev_v)
+        if change < -sig.min_delta:
+            status = "mejorado"
+        elif change > sig.min_delta:
+            status = "empeorado"
+        else:
+            status = "se_mantiene" if still else "mejorado"
+    words = {"mejorado": "ha mejorado", "empeorado": "ha empeorado", "se_mantiene": "se mantiene",
+             "sin_datos": "no se puede comparar (falta la medida en la última sesión)"}
+    fmt = (lambda v: f"{v:.{sig.nd}f}".replace(".", ",")) if sig.nd >= 0 else str
+    detail = (f" ({sig.label.lower()}: {fmt(prev_v)} → {fmt(last_v)}{'' if not sig.unit else ' ' + sig.unit})"
+              if prev_v is not None and last_v is not None else "")
+    out.update(status=status, text=f"{fault.name}: {words[status]}{detail}.")
+    return out

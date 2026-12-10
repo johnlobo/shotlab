@@ -191,3 +191,27 @@ def test_session_api_passes_focus(results):
     r = TestClient(create_app(root)).get(f"/api/sessions/{sid}").json()
     assert r["focus"]["priorities"][0]["fault_id"] == "timing_potencia"
     assert r["focus"]["priorities"][0]["drills"][0]["source_url"] == "https://example.org/p/1"
+
+
+def test_player_api_includes_focus_trend(results):
+    from shotlab.storage import connect, save_session
+
+    root, _ = results
+    db = root.parent / "shotlab.db"
+    k = "coach_wrist_rise_lag_s"
+    with connect(db) as con:
+        for i, (date, lag, det) in enumerate((("2026-09-01T18:00:00", 0.30, True), ("2026-10-01T18:00:00", 0.05, False))):
+            name = f"pablo_s{i}"
+            focus = {"priorities": [{"fault_id": "timing_potencia", "orientative": False, "evidence": []}] if i == 0 else [],
+                     "checked": [{"fault_id": "timing_potencia", "status": "detectado" if det else "no_detectado"}]}
+            rep = {"session": {"player": "Pablo", "recorded_at": date, "fps": 60, "n_shots": 3},
+                   "shots": [{"index": j + 1, "release": {"t": j}, "confidence": 1.0, "included": True,
+                              "metrics": {k: lag}} for j in range(3)], "focus": focus}
+            save_session(con, name, rep)
+            (root / name).mkdir()
+            (root / name / "report.json").write_text(json.dumps(rep))
+    c = TestClient(create_app(root))
+    pid = c.get("/api/players").json()["players"][0]["id"]
+    d = c.get(f"/api/players/{pid}").json()
+    assert d["focus_trend"]["status"] == "mejorado" and d["focus_trend"]["fault_id"] == "timing_potencia"
+    assert len(d["focus_trend_history"]) == 2

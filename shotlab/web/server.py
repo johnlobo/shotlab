@@ -237,7 +237,24 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
         # Solo las sesiones cuya carpeta existe se enlazan desde la web
         for s in prof["sessions"]:
             s["available"] = bool(SAFE_NAME.match(s["session_dir"] or "")) and (root / s["session_dir"]).is_dir()
+        # Fase 5: ¿mejoró el fallo prioritario de la sesión anterior? (focus en el report.json de cada sesión)
+        from shotlab.coach import priority_trend
+        from shotlab.faults import FAULTS
+
+        coach_keys = sorted({sig.key for f in FAULTS for sig in f.signals} - set(keys))
+        coach_hist = history(db, player_id, coach_keys)
+        sess_focus = []
+        for s in prof["sessions"]:
+            rep = read_json(root / s["session_dir"], "report.json") if s["available"] else None
+            sess_focus.append({"session_dir": s["session_dir"], "recorded_at": s["recorded_at"] or "",
+                               "focus": (rep or {}).get("focus")})
+        trend = priority_trend(sess_focus, hist + coach_hist)
+        trend_points = []
+        if trend:
+            trend_points = [h for h in hist + coach_hist if h["key"] == trend["signal"]]
         return JSONResponse({
+            "focus_trend": trend,
+            "focus_trend_history": trend_points,
             **prof,
             "metrics": [{"key": m.key, "label": m.label, "unit": m.unit, "nd": m.nd,
                          "reference": _ref(rc, m.ref_field), "sd_thresholds": _ref(rc, m.sd_field)}
