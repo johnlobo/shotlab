@@ -482,11 +482,13 @@ def serve(
     host: str = typer.Option("127.0.0.1", help="Interfaz de escucha. Por defecto solo local."),
     port: int = typer.Option(8090, help="Puerto (8080 suele estar ocupado en este VPS)."),
     db: Optional[Path] = typer.Option(None, "--db", help="Base de datos (por defecto, shotlab.db junto a --dir)."),
+    write: bool = typer.Option(False, "--write", help="Modo escritura: usuarios, subir vídeos, analizar y borrar "
+                                                      "(también con SHOTLAB_WRITE=1)."),
 ) -> None:
-    """Visor web de solo lectura: sesiones, jugadores, historial y evolución."""
+    """Visor web: sesiones, jugadores, historial y evolución; con --write, también crear y analizar sesiones."""
     from shotlab.web.server import run_server
 
-    run_server(results_dir=dir, host=host, port=port, db_path=db)
+    run_server(results_dir=dir, host=host, port=port, db_path=db, write=write)
 
 
 if __name__ == "__main__":

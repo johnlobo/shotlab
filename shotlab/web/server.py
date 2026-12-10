@@ -1,4 +1,4 @@
-"""Visor web de SOLO LECTURA de los resultados (`python -m shotlab serve`).
+"""Visor web de los resultados (`python -m shotlab serve`), de solo lectura salvo con --write.
 
 Seguridad:
 - Escucha en 127.0.0.1 por defecto. Para exponerlo (`--host 0.0.0.0`) exige
@@ -7,7 +7,12 @@ Seguridad:
 - Solo sirve una lista cerrada de ficheros de cada sesión (vídeo, JSON, PNG),
   con nombres validados y comprobando que la ruta real queda dentro de --dir
   (también contra enlaces simbólicos).
-- No tiene ninguna ruta que escriba o borre.
+- Sin --write no tiene ninguna ruta que escriba o borre.
+- Con --write (SHOTLAB_WRITE=1): cada usuario (Remote-User de Authelia o el de la
+  autenticación básica) crea sus jugadores, sube vídeos, reprocesa y borra SUS sesiones; los
+  admin (SHOTLAB_ADMINS) ven y gestionan todo, incluidos los usuarios. Las rutas que escriben
+  exigen la cabecera X-ShotLab (contra CSRF) y origen propio. Los vídeos se reciben en
+  streaming con tamaño máximo y extensión de vídeo, y se analizan en un proceso aparte.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
 VIDEO_FILES = ("combined.mp4", "overlay.mp4", "normalized.mp4")
 JSON_FILES = ("report.json", "analysis.json", "session.json", "sync.json")
 MEDIA_TYPES = {".mp4": "video/mp4", ".png": "image/png", ".json": "application/json"}
+VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".avi", ".mkv", ".3gp")
 STATIC_FILES = {"app.js": "text/javascript", "charts.js": "text/javascript", "app.css": "text/css"}
 
 SECURITY_HEADERS = {
@@ -66,13 +72,28 @@ def _with_explain(defs):
 
 
 def create_app(results_dir: Path, user: str | None = None, password: str | None = None,
-               db_path: Path | None = None) -> FastAPI:
+               db_path: Path | None = None, write: bool = False, trusted_proxy: bool = False,
+               admins: tuple[str, ...] = (), start_worker: bool = True, max_upload_mb: int = 4096,
+               work_dir: Path | None = None) -> FastAPI:
     root = Path(results_dir).resolve()
+    data_dir = root.parent
     # Por defecto la base de datos está junto a la carpeta de resultados (data/shotlab.db)
-    db = Path(db_path) if db_path is not None else root.parent / "shotlab.db"
+    db = Path(db_path) if db_path is not None else data_dir / "shotlab.db"
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, title="ShotLab")
     basic = HTTPBasic(auto_error=False, realm="ShotLab")
     auth_enabled = bool(user and password)
+    accounts = worker = None
+    uploads = data_dir / "uploads"
+    if write:
+        from shotlab.web.accounts import Accounts
+        from shotlab.web.worker import Worker
+
+        accounts = Accounts(data_dir / "web.db", admins)
+        worker = Worker(accounts, work_dir or data_dir.parent, root, data_dir / "jobs")
+        app.state.accounts, app.state.worker = accounts, worker
+        if start_worker:
+            app.add_event_handler("startup", worker.start)
+            app.add_event_handler("shutdown", worker.stop)
 
     def check_auth(creds: HTTPBasicCredentials | None = Depends(basic)) -> None:
         if not auth_enabled:
@@ -85,6 +106,52 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
         if not ok:
             raise HTTPException(status_code=401, detail="Autenticación requerida",
                                 headers={"WWW-Authenticate": 'Basic realm="ShotLab"'})
+
+    def identity(request: Request, creds: HTTPBasicCredentials | None = Depends(basic)) -> dict[str, Any]:
+        """Quién hace la petición. Sin modo escritura, todos ven todo (como siempre)."""
+        check_auth(creds)
+        if not write:
+            return {"username": None, "role": "admin", "write": False}
+        if auth_enabled:
+            name = creds.username if creds else None
+        elif trusted_proxy:
+            name = (request.headers.get("remote-user") or "").strip() or None
+        else:
+            name = "local"  # solo local (127.0.0.1), sin autenticación: el dueño de la máquina
+        if not name or len(name) > 100:
+            raise HTTPException(status_code=401, detail="Falta la identidad del usuario (Remote-User)")
+        u = accounts.touch_user(name)
+        if name == "local" and u["role"] != "admin":
+            u = accounts.update_user(name, role="admin")
+        if not u["active"]:
+            raise HTTPException(status_code=403, detail="Usuario desactivado")
+        return {"username": u["username"], "role": u["role"], "write": True}
+
+    def is_admin(u: dict[str, Any]) -> bool:
+        return u.get("role") == "admin"
+
+    def can_see(u: dict[str, Any], player: str | None) -> bool:
+        if is_admin(u):
+            return True
+        return bool(player) and accounts is not None and accounts.owner_of(player) == u["username"]
+
+    def require_admin(u: dict[str, Any]) -> None:
+        if not is_admin(u):
+            raise HTTPException(status_code=403, detail="Solo para administradores")
+
+    def same_origin(request: Request) -> None:
+        """Contra CSRF: cabecera propia (obliga a preflight) y, si llega Origin, debe ser este host."""
+        if request.headers.get("x-shotlab") != "1":
+            raise HTTPException(status_code=403, detail="Petición no permitida")
+        if request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
+            raise HTTPException(status_code=403, detail="Petición de otro origen")
+        origin = request.headers.get("origin")
+        if origin:
+            from urllib.parse import urlsplit
+
+            host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+            if urlsplit(origin).netloc.lower() != host.lower():
+                raise HTTPException(status_code=403, detail="Petición de otro origen")
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
@@ -126,18 +193,33 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
             return None
         return data if isinstance(data, dict) else None
 
-    @app.get("/", response_class=HTMLResponse, dependencies=[Depends(check_auth)])
+    @app.get("/", response_class=HTMLResponse, dependencies=[Depends(identity)])
     def index() -> HTMLResponse:
         return HTMLResponse((STATIC / "index.html").read_text(encoding="utf-8"))
 
-    @app.get("/static/{name}", dependencies=[Depends(check_auth)])
+    @app.get("/static/{name}", dependencies=[Depends(identity)])
     def static(name: str) -> FileResponse:
         if name not in STATIC_FILES:
             raise _not_found()
         return FileResponse(STATIC / name, media_type=STATIC_FILES[name])
 
-    @app.get("/api/sessions", dependencies=[Depends(check_auth)])
-    def sessions() -> JSONResponse:
+    def session_player(d: Path) -> str | None:
+        s = read_json(d, "session.json")
+        return (s or {}).get("player")
+
+    def visible_dir(sid: str, u: dict[str, Any]) -> Path:
+        d = session_dir(sid)
+        if not can_see(u, session_player(d)):
+            raise _not_found()
+        return d
+
+    @app.get("/api/me")
+    def me(u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        return JSONResponse({"username": u["username"], "role": u["role"], "write": u["write"],
+                             "max_upload_mb": max_upload_mb if write else None})
+
+    @app.get("/api/sessions")
+    def sessions(u: dict[str, Any] = Depends(identity)) -> JSONResponse:
         items = []
         if root.is_dir():
             for d in root.iterdir():
@@ -146,7 +228,7 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
                 if not d.resolve().parent == root:
                     continue
                 s = read_json(d, "session.json")
-                if s is None:
+                if s is None or not can_see(u, s.get("player")):
                     continue
                 items.append({
                     "id": d.name,
@@ -167,9 +249,9 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
         items.sort(key=lambda x: x.get("recorded_at") or "", reverse=True)
         return JSONResponse(items)
 
-    @app.get("/api/sessions/{sid}", dependencies=[Depends(check_auth)])
-    def session(sid: str) -> JSONResponse:
-        d = session_dir(sid)
+    @app.get("/api/sessions/{sid}")
+    def session(sid: str, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        d = visible_dir(sid, u)
         data = None
         kind = None
         for name in ("report.json", "analysis.json"):
@@ -220,18 +302,33 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
             "metric_defs": _with_explain(data.get("metric_defs")),
             "view_estimate": data.get("view_estimate"),
             "plots": [f"/media/{sid}/plots/{p}" for p in plots],
+            "can_edit": bool(u["write"]),
+            "busy": bool(accounts and accounts.has_pending(sid)),
         })
 
     # ---- Fase 4: jugadores, historial y evolución (solo lectura sobre shotlab.db) ----
 
-    @app.get("/api/players", dependencies=[Depends(check_auth)])
-    def api_players() -> JSONResponse:
+    @app.get("/api/players")
+    def api_players(u: dict[str, Any] = Depends(identity)) -> JSONResponse:
         from shotlab.storage import players as list_players
 
-        return JSONResponse({"db": db.is_file(), "players": list_players(db)})
+        items = [p for p in list_players(db) if can_see(u, p["name"])]
+        if accounts is not None:
+            reg = {p["name"].lower(): p for p in accounts.players()}
+            for p in items:
+                r = reg.pop(p["name"].lower(), None)
+                p["owner"] = r["owner"] if r else None
+                p["height_cm"] = r["height_cm"] if r else None
+                p["hand"] = r["hand"] if r else None
+            # Jugadores dados de alta en la web que aún no tienen sesiones analizadas
+            items += [{"id": None, "name": r["name"], "sessions": 0, "shots": 0, "first": None, "last": None,
+                       "last_height_cm": r["height_cm"], "owner": r["owner"], "height_cm": r["height_cm"],
+                       "hand": r["hand"]} for r in reg.values() if can_see(u, r["name"])]
+            items.sort(key=lambda p: p["name"].lower())
+        return JSONResponse({"db": db.is_file(), "players": items})
 
-    @app.get("/api/players/{pid}", dependencies=[Depends(check_auth)])
-    def api_player(pid: str) -> JSONResponse:
+    @app.get("/api/players/{pid}")
+    def api_player(pid: str, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
         if not pid.isdigit() or len(pid) > 9:
             raise _not_found()
         player_id = int(pid)
@@ -240,7 +337,7 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
         from shotlab.storage import history, player_profile, player_shot_values
 
         prof = player_profile(db, player_id)
-        if prof is None:
+        if prof is None or not can_see(u, prof["name"]):
             raise _not_found()
         rc = Config().reference
         keys = [m.key for m in METRICS]
@@ -284,24 +381,260 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
             raise _not_found()
         return FileResponse(f, media_type=mt, headers={"Cache-Control": "private, max-age=3600"})
 
-    @app.get("/media/{sid}/{name}", dependencies=[Depends(check_auth)])
-    def media(sid: str, name: str) -> FileResponse:
+    @app.get("/media/{sid}/{name}")
+    def media(sid: str, name: str, u: dict[str, Any] = Depends(identity)) -> FileResponse:
         if name not in VIDEO_FILES + JSON_FILES:
             raise _not_found()
-        d = session_dir(sid)
+        d = visible_dir(sid, u)
         return _serve(safe_file(d, name))
 
-    @app.get("/media/{sid}/plots/{name}", dependencies=[Depends(check_auth)])
-    def plot(sid: str, name: str) -> FileResponse:
+    @app.get("/media/{sid}/plots/{name}")
+    def plot(sid: str, name: str, u: dict[str, Any] = Depends(identity)) -> FileResponse:
         if not name.endswith(".png"):
             raise _not_found()
-        d = session_dir(sid)
+        d = visible_dir(sid, u)
         return _serve(safe_file(d, "plots", name))
 
+    if write:
+        _write_routes(app, root, db, uploads, accounts, worker, identity, same_origin, can_see, require_admin,
+                      visible_dir, session_player, max_upload_mb)
     return app
 
 
-def run_server(results_dir: Path, host: str = "127.0.0.1", port: int = 8080, db_path: Path | None = None) -> None:
+def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origin, can_see, require_admin,
+                  visible_dir, session_player, max_upload_mb) -> None:
+    """Rutas del modo escritura (--write): jugadores, subida de vídeos, trabajos, borrado y usuarios."""
+    import shutil
+    import uuid
+
+    from shotlab.web.accounts import clean_name
+    from shotlab.web.worker import remove_tree
+
+    guard = [Depends(same_origin)]
+
+    async def body_json(request: Request) -> dict[str, Any]:
+        raw = await request.body()
+        if len(raw) > 10_000:
+            raise HTTPException(status_code=413, detail="Petición demasiado grande")
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="JSON no válido") from None
+        if not isinstance(data, dict):
+            raise HTTPException(status_code=400, detail="JSON no válido")
+        return data
+
+    def bad(msg: str, code: int = 400) -> HTTPException:
+        return HTTPException(status_code=code, detail=msg)
+
+    def opt_height(v: Any) -> float | None:
+        if v in (None, ""):
+            return None
+        try:
+            h = float(v)
+        except (TypeError, ValueError):
+            raise bad("Estatura no válida") from None
+        if not 80 <= h <= 230:
+            raise bad("La estatura debe estar entre 80 y 230 cm")
+        return h
+
+    def own_player(u: dict[str, Any], name: str) -> dict[str, Any]:
+        p = accounts.player(name)
+        if p is None:
+            # Jugador creado con el CLI (sin ficha en la web): solo un admin puede usarlo
+            if u["role"] == "admin":
+                return {"name": clean_name(name), "owner": None, "height_cm": None, "hand": None}
+            raise bad("Jugador no encontrado", 404)
+        if not can_see(u, p["name"]):
+            raise bad("Jugador no encontrado", 404)
+        return p
+
+    # ---- jugadores ----
+
+    @app.post("/api/players", dependencies=guard)
+    async def create_player(request: Request, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        d = await body_json(request)
+        from shotlab.storage import players as db_players
+
+        try:
+            name = clean_name(d.get("name") or "")
+            if any(p["name"].lower() == name.lower() for p in db_players(db)) and accounts.player(name) is None:
+                raise ValueError(f"Ya existe un jugador llamado «{name}» (creado con el CLI); pide a un "
+                                 "administrador que te lo asigne")
+            p = accounts.create_player(name, u["username"], opt_height(d.get("height_cm")), d.get("hand"))
+        except ValueError as e:
+            raise bad(str(e)) from None
+        return JSONResponse(p, status_code=201)
+
+    @app.patch("/api/players/by-name/{name}", dependencies=guard)
+    async def update_player(name: str, request: Request, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        d = await body_json(request)
+        own_player(u, name)
+        fields: dict[str, Any] = {}
+        if "height_cm" in d:
+            fields["height_cm"] = opt_height(d["height_cm"])
+        if "hand" in d:
+            if d["hand"] not in (None, "", "auto", "right", "left"):
+                raise bad("Mano no válida")
+            fields["hand"] = d["hand"] or None
+        if "owner" in d:
+            require_admin(u)
+            if d["owner"] and d["owner"] not in {x["username"] for x in accounts.users()}:
+                raise bad("Ese usuario no existe (tiene que haber entrado al menos una vez)")
+            fields["owner"] = d["owner"] or None
+        return JSONResponse(accounts.update_player(name, **fields))
+
+    # ---- subida de vídeos: un vídeo por petición, en streaming ----
+
+    @app.post("/api/uploads", dependencies=guard)
+    async def upload(request: Request, player: str, filename: str, view: str = "side", hand: str = "auto",
+                     height_cm: str = "", camera: str = "cam1", clips: str = "1",
+                     u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        p = own_player(u, player)
+        if view not in ("side", "front"):
+            raise bad("Vista no válida")
+        if hand not in ("auto", "right", "left"):
+            raise bad("Mano no válida")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,20}", camera):
+            raise bad("Nombre de cámara no válido (letras, números, - y _)")
+        h = opt_height(height_cm) or p.get("height_cm")
+        base = Path(filename).name
+        ext = Path(base).suffix.lower()
+        if ext not in VIDEO_EXTS:
+            raise bad(f"Formato no admitido ({', '.join(VIDEO_EXTS)})")
+        stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(base).stem).strip("._-")[:80] or "video"
+        limit = max_upload_mb * 1024 * 1024
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > limit:
+            raise bad(f"El vídeo supera el máximo de {max_upload_mb} MB", 413)
+        folder = uploads / uuid.uuid4().hex
+        folder.mkdir(parents=True)
+        dest = folder / f"{stem}{ext}"
+        size = 0
+        try:
+            with open(dest, "wb") as f:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > limit:
+                        raise bad(f"El vídeo supera el máximo de {max_upload_mb} MB", 413)
+                    f.write(chunk)
+            if size == 0:
+                raise bad("El vídeo está vacío")
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        params = {"view": view, "hand": hand if hand != "auto" else (p.get("hand") or "auto"),
+                  "height_cm": h, "camera": camera, "no_clips": clips == "0"}
+        jid = accounts.add_job(u["username"], "analyze", p["name"], params, video_path=str(dest),
+                               video_name=base[:120])
+        worker.notify()
+        return JSONResponse({"job": jid, "size": size}, status_code=201)
+
+    # ---- trabajos ----
+
+    def job_view(j: dict[str, Any], log: bool = False) -> dict[str, Any]:
+        out = {k: j[k] for k in ("id", "owner", "kind", "status", "player", "video_name", "session_dir", "error",
+                                 "created_at", "started_at", "finished_at")}
+        out["params"] = {k: v for k, v in j["params"].items() if k in ("view", "hand", "height_cm", "camera",
+                                                                          "no_clips")}
+        out["session_available"] = bool(j["session_dir"] and SAFE_NAME.match(j["session_dir"])
+                                        and (root / j["session_dir"] / "session.json").is_file())
+        if log:
+            out["log"] = worker.tail(j["id"])
+        return out
+
+    @app.get("/api/jobs")
+    def jobs(u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        rows = accounts.jobs(None if u["role"] == "admin" else u["username"])
+        return JSONResponse([job_view(j) for j in rows])
+
+    @app.get("/api/jobs/{jid}")
+    def job(jid: int, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        j = accounts.job(jid)
+        if j is None or (u["role"] != "admin" and j["owner"] != u["username"]):
+            raise _not_found()
+        return JSONResponse(job_view(j, log=True))
+
+    # ---- reprocesar y borrar sesiones ----
+
+    def editable(sid: str, u: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
+        d = visible_dir(sid, u)
+        if u["role"] != "admin" and accounts.owner_of(session_player(d)) != u["username"]:
+            raise _not_found()
+        ses = json.loads((d / "session.json").read_text(encoding="utf-8"))
+        return d, ses
+
+    @app.post("/api/sessions/{sid}/reprocess", dependencies=guard)
+    def reprocess(sid: str, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        d, ses = editable(sid, u)
+        if ses.get("type") == "multi":
+            raise bad("Los grupos de varias cámaras se reprocesan desde el CLI")
+        if ses.get("parent"):
+            raise bad("Este clip se reprocesa con el vídeo completo al que pertenece")
+        if not (d / "keypoints_raw.parquet").is_file():
+            raise bad("A esta sesión le faltan los datos de pose: no se puede reprocesar")
+        if accounts.has_pending(sid):
+            raise bad("Ya hay un trabajo pendiente para esta sesión", 409)
+        jid = accounts.add_job(u["username"], "reanalyze", ses.get("player"), {}, session_dir=sid)
+        worker.notify()
+        return JSONResponse({"job": jid}, status_code=201)
+
+    @app.delete("/api/sessions/{sid}", dependencies=guard)
+    def delete(sid: str, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        from shotlab.storage import delete_session
+
+        d, ses = editable(sid, u)
+        if ses.get("parent"):
+            raise bad("Este clip forma parte de un vídeo completo: borra el vídeo completo")
+        if ses.get("type") == "multi":
+            raise bad("Los grupos de varias cámaras se borran desde el CLI")
+        names = [sid] + [c for c in ses.get("clips") or [] if isinstance(c, str) and SAFE_NAME.match(c)]
+        cur = accounts.job(worker.current) if worker.current else None
+        if any(accounts.has_pending(n) for n in names) or (
+                cur and cur["kind"] == "analyze" and (cur["player"] or "").lower() == (ses.get("player") or "").lower()):
+            raise bad("Hay un análisis en curso de esta sesión; espera a que termine", 409)
+        removed = []
+        for n in names:
+            p = root / n
+            if p.is_dir() and not p.is_symlink():
+                remove_tree(p, root)
+                removed.append(n)
+            if db.is_file():
+                delete_session(db, n)
+        # El vídeo subido (si vino de la web) también se borra
+        for j in accounts.jobs_for_session(sid):
+            vp = j.get("video_path")
+            if vp:
+                folder = Path(vp).parent
+                if folder.parent.resolve() == uploads.resolve() and folder.is_dir() and not folder.is_symlink():
+                    shutil.rmtree(folder, ignore_errors=True)
+        return JSONResponse({"deleted": removed})
+
+    # ---- usuarios (admin) ----
+
+    @app.get("/api/users")
+    def users(u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        require_admin(u)
+        return JSONResponse(accounts.users())
+
+    @app.patch("/api/users/{username}", dependencies=guard)
+    async def update_user(username: str, request: Request, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        require_admin(u)
+        if username == u["username"]:
+            raise bad("No puedes cambiar tu propio papel ni desactivarte")
+        d = await body_json(request)
+        try:
+            r = accounts.update_user(username, role=d.get("role"),
+                                     active=None if "active" not in d else bool(d["active"]))
+        except KeyError:
+            raise _not_found() from None
+        except ValueError as e:
+            raise bad(str(e)) from None
+        return JSONResponse(r)
+
+
+def run_server(results_dir: Path, host: str = "127.0.0.1", port: int = 8080, db_path: Path | None = None,
+               write: bool = False) -> None:
     import uvicorn
 
     user = os.environ.get("SHOTLAB_USER") or None
@@ -321,11 +654,17 @@ def run_server(results_dir: Path, host: str = "127.0.0.1", port: int = 8080, db_
         sys.exit("SHOTLAB_PASSWORD debe tener al menos 12 caracteres.")
     if not Path(results_dir).is_dir():
         sys.exit(f"No existe la carpeta {results_dir}")
-    app = create_app(results_dir, user, password, db_path)
+    write = write or os.environ.get("SHOTLAB_WRITE") == "1"
+    admins = tuple(a.strip() for a in os.environ.get("SHOTLAB_ADMINS", "").split(",") if a.strip())
+    if write and behind_proxy and not user and not admins:
+        sys.exit("Con --write detrás del proxy define SHOTLAB_ADMINS (usuarios de Authelia administradores).")
+    max_mb = int(os.environ.get("SHOTLAB_MAX_UPLOAD_MB") or 4096)
+    app = create_app(results_dir, user, password, db_path, write=write,
+                     trusted_proxy=behind_proxy and not user, admins=admins, max_upload_mb=max_mb)
     auth = ("con autenticación básica" if user
             else "autenticación delegada en el proxy" if behind_proxy and not is_loopback(host)
             else "sin autenticación (solo local)")
-    print(f"ShotLab visor en http://{host}:{port}/ · {auth} · sirviendo {Path(results_dir).resolve()}",
+    print(f"ShotLab visor en http://{host}:{port}/ · {auth} · {'ESCRITURA (sesiones, subidas, cola)' if write else 'solo lectura'} · sirviendo {Path(results_dir).resolve()}",
           file=sys.stderr)
     uvicorn.run(app, host=host, port=port, log_level="warning", server_header=False,
                 proxy_headers=True, forwarded_allow_ips="127.0.0.1")
