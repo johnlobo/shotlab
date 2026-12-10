@@ -173,7 +173,7 @@ def observations(analysis: dict, shots: list[dict], included: list[dict], consis
         out.append({"level": "ok" if pct >= 50 else "info", "text":
                     f"Aciertos: {n_made} de {len(known)} ({pct:.0f} %)"
                     + (f"; {unknown} sin determinar" if unknown else "") + "."})
-    elif not ((analysis.get("session") or {}).get("hoop")):
+    elif not ((analysis.get("session") or {}).get("hoop")) and not analysis.get("baskets"):
         if any((x.get("ball") or {}).get("detected") for x in shots):
             out.append({"level": "info", "text":
                         "Para detectar aciertos, marca el aro: python -m shotlab hoop-grid <sesión> y luego "

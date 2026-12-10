@@ -207,6 +207,7 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
             "consistency": data.get("consistency"),
             "observations": data.get("observations", []),
             "focus": data.get("focus"),
+            "baskets": data.get("baskets") or [],
             "sync": read_json(d, "sync.json"),
             "metric_defs": data.get("metric_defs"),
             "view_estimate": data.get("view_estimate"),

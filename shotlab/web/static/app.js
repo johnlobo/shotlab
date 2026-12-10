@@ -129,6 +129,41 @@ async function renderList() {
   app.replaceChildren(...parts);
 }
 
+function clipCard(id, n, fullVideo) {
+  const card = el("article", { class: "clip-card" }, el("p", { class: "muted small" }, `Tiro ${n}: cargando…`));
+  getJSON("/api/sessions/" + encodeURIComponent(id)).then((c) => {
+    const ses = c.session || {};
+    const sh = (c.shots || [])[0] || null;
+    const m = (sh && sh.metrics) || {};
+    const loose = (c.baskets || []).filter((b) => b.shot === null || b.shot === undefined);
+    const made = sh && sh.made !== null && sh.made !== undefined ? sh.made
+      : loose.length ? loose.some((b) => b.made) : null;
+    const res = made === true ? el("span", { class: "st st-ok" }, "✓ dentro")
+      : made === false ? el("span", { class: "st st-out" }, "✗ fuera") : el("span", { class: "muted" }, "resultado ?");
+    const range = ses.clip_start_s !== undefined ? `${fmt(ses.clip_start_s, 1)}–${fmt(ses.clip_end_s, 1)} s` : "";
+    const facts = [
+      m.elbow_at_release_deg != null ? `codo ${fmt(m.elbow_at_release_deg, 0)}°` : null,
+      m.knee_flexion_deg != null ? `rodillas ${fmt(m.knee_flexion_deg, 0)}°` : null,
+      m.launch_angle_deg != null ? `salida ${fmt(m.launch_angle_deg, 0)}°` : null,
+    ].filter(Boolean).join(" · ");
+    const dev = ((c.focus || {}).shot_review || []).filter((r) => r.deviates).length;
+    card.replaceChildren(
+      c.video ? el("video", { src: c.video, controls: "", playsinline: "", preload: "metadata", muted: "", class: "clip-video" }) : null,
+      el("div", { class: "clip-meta" },
+        el("strong", {}, `Tiro ${n}`), el("span", { class: "muted small" }, " · " + range), " ", res,
+        facts ? el("div", { class: "small" }, facts) : null,
+        !sh ? el("div", { class: "small muted" }, "La pose no reconoció el tiro en este recorte"
+          + (loose.length ? ", pero se ve el balón llegar al aro." : ".")) : null,
+        dev ? el("div", { class: "small" }, `⚠ ${dev} medida${dev === 1 ? "" : "s"} fuera de tu forma habitual`) : null,
+        el("div", { class: "clip-actions small" },
+          el("a", { href: "#/s/" + encodeURIComponent(id) }, "Ver análisis del tiro →"),
+          fullVideo && ses.clip_start_s !== undefined ? el("button", { type: "button", class: "linklike",
+            onclick: () => { fullVideo.currentTime = ses.clip_start_s; fullVideo.scrollIntoView({ behavior: "smooth", block: "nearest" }); } },
+          "Ver en el vídeo completo") : null)));
+  }).catch(() => card.replaceChildren(el("a", { href: "#/s/" + encodeURIComponent(id) }, `Tiro ${n}`)));
+  return card;
+}
+
 function safeUrl(u) {
   // Solo enlaces http(s) a la publicación original; nada de javascript: ni rutas relativas
   try { const x = new URL(u); return x.protocol === "https:" || x.protocol === "http:" ? x.href : null; }
@@ -348,9 +383,10 @@ async function renderSession(id) {
   ];
 
   let video = null;
+  const videoParts = [];
   if (d.video) {
     video = el("video", { src: d.video, controls: "", playsinline: "", preload: "metadata", muted: "" });
-    parts.push(el("div", { class: "video-wrap" }, video));
+    videoParts.push(el("div", { class: "video-wrap" }, video));
     const speeds = [1, 0.5, 0.25, 0.1].map((r) =>
       el("button", { type: "button", onclick: () => { video.playbackRate = r; } }, `×${r}`));
     const step = (dir) => () => {
@@ -358,15 +394,28 @@ async function renderSession(id) {
       const fps = s.fps || 30;
       video.currentTime = Math.max(0, video.currentTime + dir / fps);
     };
-    parts.push(el("div", { class: "controls" },
+    videoParts.push(el("div", { class: "controls" },
       el("button", { type: "button", onclick: step(-1), "aria-label": "Frame anterior" }, "◀ frame"),
       el("button", { type: "button", onclick: step(1), "aria-label": "Frame siguiente" }, "frame ▶"),
       ...speeds));
     if (d.video_kind !== "overlay.mp4") {
-      parts.push(el("p", { class: "muted small" }, "Vídeo normalizado (el vídeo con esqueleto aún no se genera)."));
+      videoParts.push(el("p", { class: "muted small" }, "Vídeo normalizado (el vídeo con esqueleto aún no se genera)."));
     }
   } else {
-    parts.push(el("p", { class: "muted" }, "Sin vídeo en esta sesión."));
+    videoParts.push(el("p", { class: "muted" }, "Sin vídeo en esta sesión."));
+  }
+  if (s.clips && s.clips.length) {
+    // Panel: el vídeo completo en la cabecera y, dentro, un acceso a cada recorte
+    const grid = el("div", { class: "clip-grid" });
+    s.clips.forEach((c, i) => grid.append(clipCard(c, i + 1, video)));
+    parts.push(el("section", { class: "clip-panel", id: "clip-panel", "aria-label": "Vídeo completo y recortes" },
+      el("div", { class: "clip-panel-head" }, el("h2", {}, "Vídeo completo"), ...videoParts),
+      el("div", { class: "clip-panel-body" },
+        el("h3", {}, `Recortes: un tiro por clip (${s.clips.length})`),
+        el("p", { class: "muted small" }, "Cada recorte tiene su propio análisis: vídeo con esqueleto, métricas, resultado y qué trabajar."),
+        grid)));
+  } else {
+    parts.push(...videoParts);
   }
 
   if (d.sync && d.sync.cameras) {
@@ -404,15 +453,7 @@ async function renderSession(id) {
           el("span", {}, o.text))))));
   }
 
-  // Clips: el vídeo completo enlaza a cada tiro; cada clip enlaza a su vídeo completo
-  if (s.clips && s.clips.length) {
-    const iSum = parts.findIndex((e) => e && e.getAttribute && e.getAttribute("aria-label") === "Resumen");
-    parts.splice(iSum >= 0 ? iSum + 1 : 3, 0, el("section", { class: "summary", "aria-label": "Tiros" },
-      el("h2", {}, `Cada tiro por separado (${s.clips.length})`),
-      el("p", { class: "muted small" }, "Cada clip tiene su propio análisis: vídeo, métricas, resultado y qué trabajar."),
-      el("ol", { class: "cams" }, s.clips.map((c, i) => el("li", {},
-        el("a", { href: "#/s/" + encodeURIComponent(c) }, `Tiro ${i + 1}`))))));
-  }
+  // Cada clip enlaza a su vídeo completo
   if (s.parent) {
     parts.splice(1, 0, el("p", { class: "small" }, el("a", { href: "#/s/" + encodeURIComponent(s.parent) },
       `↑ Tiro ${s.clip_index} del vídeo completo`)));
@@ -497,6 +538,12 @@ async function renderSession(id) {
     parts.push(el("div", { class: "plots" }, d.plots.map((p) =>
       el("a", { href: p, target: "_blank", rel: "noopener" },
         el("img", { src: p, loading: "lazy", alt: p.split("/").pop() })))));
+  }
+  // El panel del vídeo completo con sus recortes va justo debajo del título
+  const iPanel = parts.findIndex((e) => e && e.id === "clip-panel");
+  if (iPanel >= 0) {
+    const [panel] = parts.splice(iPanel, 1);
+    parts.splice(parts.findIndex((e) => e && e.tagName === "H1") + 2, 0, panel);
   }
   app.replaceChildren(...parts);
 }
