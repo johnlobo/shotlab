@@ -288,7 +288,7 @@ async function renderPlayer(id) {
           n: r.n, approx: r.n_approx > 0 }));
       const unit = tr.unit === "°" ? "°" : tr.unit;
       card.append(evolutionChart({ title: tr.label + (tr.unit && tr.unit !== "°" ? ` (${tr.unit})` : ""),
-        unit, nd: tr.nd, points: pts }));
+        unit, nd: tr.nd, points: pts, explain: tr.explain }));
       card.append(el("p", { class: "muted small" }, tr.direction > 0
         ? "Para este fallo, cuanto más bajo, mejor." : "Para este fallo, cuanto más alto, mejor."));
     }
@@ -321,25 +321,31 @@ async function renderPlayer(id) {
         extra: `vista ${viewTxt}${s.fps ? ` · ${fmt(s.fps, 0)} fps` : ""}` };
     });
     const unit = md.unit === "°" ? "°" : md.unit;
+    // Tu zona habitual: el 50 % central de todos tus tiros (con al menos 5)
+    const all = [].concat(...[...shotsByS.values()]).filter((v) => isFinite(v)).sort((a, b) => a - b);
+    const q = (p) => all[Math.min(all.length - 1, Math.max(0, Math.round(p * (all.length - 1))))];
+    const personal = all.length >= 5 ? [q(0.25), q(0.75)] : null;
     charts.push(evolutionChart({ title: md.label + (md.unit && md.unit !== "°" ? ` (${md.unit})` : ""),
-      unit, nd: md.nd, points, reference: md.reference }));
+      unit, nd: md.nd, points, reference: md.reference, personal, explain: md.explain }));
   }
   if (h.length) {
-    charts.push(evolutionChart({ title: "Estatura (cm)", unit: "cm", nd: 0,
+    charts.push(evolutionChart({ title: "Estatura (cm)", unit: "cm", nd: 0, explain: (d.explain || {}).height_cm,
       points: h.map((x) => ({ label: shortDate(x.date), tooltipTitle: fmtDate(x.date), mean: x.height_cm })) }));
   }
   const madeSess = d.sessions.filter((s) => s.made_known > 0);
   if (madeSess.length) {
-    charts.push(evolutionChart({ title: "Aciertos por sesión (%)", unit: "%", nd: 0,
+    charts.push(evolutionChart({ title: "Aciertos por sesión (%)", unit: "%", nd: 0, explain: (d.explain || {}).made_pct,
       points: madeSess.map((s) => ({ label: shortDate(s.recorded_at), tooltipTitle: fmtDate(s.recorded_at),
         mean: (100 * s.made) / s.made_known, n: s.made_known, extra: `${s.made} de ${s.made_known}` })) }));
   }
   parts.push(el("h2", {}, "Evolución"));
   if (charts.length) {
     parts.push(el("p", { class: "muted small" },
-      "Por sesión: punto azul = media, barra = desviación entre tiros (consistencia), puntos grises = cada tiro. " +
-      "Punto hueco (≈): ángulo medido en vista no lateral, aproximado. Banda gris: rango orientativo. " +
-      "Las sesiones están en orden, no a escala de tiempo."),
+      "Cómo leerlas: cada punto azul es la media de una sesión y su barra, lo que varían los tiros entre sí " +
+      "(cuanto más corta, más constante); los puntos grises son cada tiro. Banda gris: rango orientativo general " +
+      "(referencias de técnica, no normas: dependen de la edad y del tipo de tiro). Banda azul clara: tu zona " +
+      "habitual, donde caen la mitad central de tus tiros. Punto hueco (≈): medido en vista no lateral, aproximado. " +
+      "Las sesiones van en orden, no a escala de tiempo."),
       el("div", { class: "charts" }, charts));
   } else {
     parts.push(el("p", { class: "muted" }, "Aún no hay métricas guardadas para este jugador."));
@@ -476,8 +482,8 @@ async function renderSession(id) {
       video.scrollIntoView({ behavior: "smooth", block: "nearest" });
     };
     const defs = d.metric_defs
-      ? d.metric_defs.map((m) => [m.key, m.label, m.unit === "°" ? "°" : (m.unit ? " " + m.unit : ""), m.nd, m.reference])
-      : METRICS.map(([k, l, u, nd]) => [k, l, u, nd, null]);
+      ? d.metric_defs.map((m) => [m.key, m.label, m.unit === "°" ? "°" : (m.unit ? " " + m.unit : ""), m.nd, m.reference, m.explain])
+      : METRICS.map(([k, l, u, nd]) => [k, l, u, nd, null, ""]);
     const cons = d.consistency || {};
     const multi = shots.length > 1;
     const head = el("tr", {}, el("th", {}, "Métrica"), el("th", {}, "Ref."),
@@ -498,7 +504,7 @@ async function renderSession(id) {
     }
     rows.push(el("tr", {}, el("td", {}, "Release (s en vídeo)"), el("td"),
       shots.map((sh) => el("td", {}, fmt(sh.release_t, 2))), multi ? [el("td"), el("td")] : []));
-    for (const [key, label, unit, nd, ref] of defs) {
+    for (const [key, label, unit, nd, ref, explain] of defs) {
       const vals = shots.map((sh) => (sh.metrics || {})[key]);
       const states = shots.map((sh) => (sh.assessment || {})[key]);
       if (vals.every((v) => v === null || v === undefined) && states.every((st) => !st || st === "na")) continue;
@@ -506,7 +512,8 @@ async function renderSession(id) {
       let m = null, sd = null;
       if (c) { m = c.mean; sd = c.sd; } else { [m, sd] = meanSd(vals); }
       const refTxt = ref ? `${fmt(ref[0], 0)}–${fmt(ref[1], 0)}${unit.trim() === "°" ? "°" : ""}` : "";
-      rows.push(el("tr", {}, el("td", {}, label + (unit && unit.trim() !== "°" ? ` (${unit.trim()})` : "")),
+      rows.push(el("tr", {}, el("td", { title: explain || null, class: explain ? "has-explain" : null },
+        label + (unit && unit.trim() !== "°" ? ` (${unit.trim()})` : "")),
         el("td", { class: "muted" }, refTxt),
         vals.map((v, i) => statusCell(v, nd, unit.trim() === "°" ? "°" : "", states[i], shots[i].included === false,
           false, shots[i].metrics_source ? shots[i].metrics_source[key] : null)),
@@ -524,7 +531,7 @@ async function renderSession(id) {
       Object.entries(STATUS).filter(([k]) => k !== "info").map(([k, v]) =>
         el("li", {}, el("span", { class: "st st-" + k, "aria-hidden": "true" }, v.icon), " " + v.label))));
     parts.push(el("p", { class: "muted small" },
-      "Ref. = rango orientativo (ajustable en la configuración). DE = desviación estándar entre tiros: cuanto menor, " +
+      "Pasa el ratón (o mantén pulsado) sobre una métrica para ver qué mide. Ref. = rango orientativo general (ajustable en la configuración). DE = desviación estándar entre tiros: cuanto menor, " +
       "más consistente. Los tiros atenuados tienen confianza baja y no cuentan en la media. Pulsa #n para ir al tiro."));
     const shotWarnings = shots.filter((sh) => sh.warnings && sh.warnings.length);
     if (shotWarnings.length) {

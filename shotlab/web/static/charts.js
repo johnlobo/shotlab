@@ -32,7 +32,7 @@ function niceTicks(lo, hi, count = 4) {
  * Devuelve un <figure> con el SVG, el tooltip y una tabla desplegable.
  */
 function evolutionChart(opts) {
-  const { title, unit = "", nd = 0, points, reference = null } = opts;
+  const { title, unit = "", nd = 0, points, reference = null, personal = null, explain = "" } = opts;
   const fmtV = (v, d = nd) => (v === null || v === undefined || !isFinite(v) ? "—"
     : Number(v).toFixed(d).replace(".", ",") + (unit === "°" ? "°" : unit ? " " + unit : ""));
   const W = 640, H = 236, m = { t: 20, r: 16, b: 38, l: 48 };
@@ -44,6 +44,7 @@ function evolutionChart(opts) {
     (p.shots || []).forEach((v) => isFinite(v) && vals.push(v));
   });
   if (reference) vals.push(reference[0], reference[1]);
+  if (personal) vals.push(personal[0], personal[1]);
   let lo = Math.min(...vals), hi = Math.max(...vals);
   if (!isFinite(lo)) { lo = 0; hi = 1; }
   const pad = (hi - lo) * 0.12 || Math.abs(hi) * 0.1 || 1;
@@ -60,7 +61,12 @@ function evolutionChart(opts) {
     root.append(svg("text", { x: m.l - 6, y: y(t) + 4, class: "tick", "text-anchor": "end" },
       Number(t).toFixed(Math.max(0, nd)).replace(".", ",")));
   }
-  // Banda de referencia
+  // Tu zona habitual (50 % central de tus tiros): banda azul clara, por debajo de la general
+  if (personal) {
+    const top = y(Math.min(personal[1], hi)), bot = y(Math.max(personal[0], lo));
+    if (bot > top) root.append(svg("rect", { x: m.l, y: top, width: iw, height: Math.max(bot - top, 2), class: "personal-band" }));
+  }
+  // Banda de referencia general (orientativa)
   if (reference) {
     const top = y(Math.min(reference[1], hi)), bot = y(Math.max(reference[0], lo));
     if (bot > top) {
@@ -138,8 +144,13 @@ function evolutionChart(opts) {
   el("tbody", {}, points.map((p) => el("tr", {}, el("td", {}, p.tooltipTitle || p.label),
     el("td", {}, fmtV(p.mean) + (p.approx ? " ≈" : "")), el("td", {}, fmtV(p.sd, nd + 1)),
     el("td", {}, p.n ?? "—")))));
+  const legend = [];
+  if (reference) legend.push(el("span", { class: "lg" }, el("i", { class: "sw sw-ref" }), " rango orientativo general"));
+  if (personal) legend.push(el("span", { class: "lg" }, el("i", { class: "sw sw-personal" }),
+    ` tu zona habitual (${fmtV(personal[0])}–${fmtV(personal[1])})`));
   return el("figure", { class: "chart-card" },
-    el("figcaption", {}, el("strong", {}, title)),
+    el("figcaption", {}, el("strong", {}, title), explain ? el("p", { class: "chart-explain" }, explain) : null),
     wrap,
+    legend.length ? el("div", { class: "chart-legend small" }, legend) : null,
     el("details", { class: "small" }, el("summary", {}, "Ver tabla"), el("div", { class: "table-wrap" }, table)));
 }

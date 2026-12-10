@@ -36,6 +36,41 @@ class MetricDef:
     hint_high: str = ""
 
 
+# Explicación breve de cada métrica para las gráficas y tablas: qué mide y cómo leerla.
+EXPLAIN: dict[str, str] = {
+    "elbow_at_release_deg": ("Cuánto está estirado el brazo de tiro al soltar el balón (180° = brazo recto). "
+                             "Casi estirado hace el tiro más largo y repetible; más bajo suele indicar que el "
+                             "brazo empuja en lugar de terminar el gesto."),
+    "elbow_set_point_deg": ("Ángulo del codo con el balón armado, justo antes de empujar hacia arriba. Alrededor de "
+                            "90° (la 'L') es lo habitual; muy cerrado o muy abierto cambia la dirección del tiro."),
+    "knee_flexion_deg": ("Cuánto se doblan las rodillas al cargar. Las piernas dan la fuerza del tiro: con poca "
+                         "flexión el brazo tiene que compensar, y con demasiada se pierde ritmo."),
+    "trunk_lean_at_release_deg": ("Inclinación del tronco al soltar (0° = recto; positivo = hacia delante, negativo "
+                                  "= hacia atrás). Subir recto ayuda a que el tiro salga igual cada vez."),
+    "launch_angle_deg": ("Ángulo con que sale el balón respecto al suelo. Con más arco el aro 'se ve' más grande "
+                         "al caer; muy bombeado exige más fuerza y precisión."),
+    "launch_speed_ms": ("Velocidad del balón al salir de la mano. Depende de la distancia: compárala solo entre "
+                        "tiros desde el mismo sitio."),
+    "release_height_rel_stature": ("Altura de la mano al soltar, en proporción a tu estatura (1,0 = a la altura de "
+                                   "tu cabeza). Lo importante es que sea constante; depende del tipo de tiro."),
+    "load_to_release_s": ("Tiempo desde que empiezas a cargar hasta que sueltas el balón. Un gesto rápido y "
+                          "siempre igual es mejor que uno lento o irregular."),
+    "rise_duration_s": "Tiempo de la subida: desde las rodillas más dobladas hasta soltar el balón.",
+    "coach_wrist_rise_lag_s": ("Cuánto tarda la muñeca en empezar a subir después de que las rodillas empiecen a "
+                               "estirarse. Negativo o cerca de 0 = piernas y brazos a la vez (bien); positivo = el "
+                               "balón sube tarde y se pierde la fuerza de las piernas."),
+    "coach_knee_drive_at_release": ("Cuánto empuje de piernas queda en el momento de soltar (1 = todavía empujando, "
+                                    "0 = las piernas ya terminaron). Muy bajo indica piernas y brazos desconectados."),
+    "coach_landing_drift_torso": ("Cuánto te desplazas entre el inicio y el final del tiro (en 'torsos'). Lo ideal "
+                                  "es caer cerca de donde despegas."),
+    "coach_wrist_forward_max_torso": ("Separación máxima de la muñeca respecto a los hombros mientras sube el balón. "
+                                      "Más separado = balón lejos del cuerpo."),
+    "coach_wrist_behind_head_torso": "Cuánto queda la muñeca por detrás de la cabeza al armar (0 = nada).",
+    "height_cm": "Tu estatura registrada en cada sesión: sirve para comparar sesiones mientras creces.",
+    "made_pct": "Porcentaje de tiros que entran, entre los que tienen resultado conocido.",
+}
+
+
 METRICS: tuple[MetricDef, ...] = (
     MetricDef("elbow_at_release_deg", "Codo en el release", "°", 0, "elbow_at_release_deg", "sd_elbow_at_release_deg",
               hint_low="el brazo no llega a extenderse del todo al soltar"),
@@ -132,7 +167,8 @@ def build_report(analysis: dict[str, Any], cfg: Config) -> dict[str, Any]:
     report = dict(analysis)
     report["consistency"] = consistency
     report["metric_defs"] = [
-        {"key": md.key, "label": md.label, "unit": md.unit, "nd": md.nd, "reference": _ref(rc, md.ref_field)}
+        {"key": md.key, "label": md.label, "unit": md.unit, "nd": md.nd, "reference": _ref(rc, md.ref_field),
+         "explain": EXPLAIN.get(md.key, "")}
         for md in METRICS
     ]
     report["observations"] = observations(analysis, shots, included, consistency, cfg)

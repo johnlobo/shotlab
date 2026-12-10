@@ -57,6 +57,14 @@ def is_loopback(host: str) -> bool:
         return False
 
 
+def _with_explain(defs):
+    from shotlab.report import EXPLAIN
+
+    if not defs:
+        return defs
+    return [dict(d, explain=d.get("explain") or EXPLAIN.get(d.get("key"), "")) for d in defs]
+
+
 def create_app(results_dir: Path, user: str | None = None, password: str | None = None,
                db_path: Path | None = None) -> FastAPI:
     root = Path(results_dir).resolve()
@@ -209,7 +217,7 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
             "focus": data.get("focus"),
             "baskets": data.get("baskets") or [],
             "sync": read_json(d, "sync.json"),
-            "metric_defs": data.get("metric_defs"),
+            "metric_defs": _with_explain(data.get("metric_defs")),
             "view_estimate": data.get("view_estimate"),
             "plots": [f"/media/{sid}/plots/{p}" for p in plots],
         })
@@ -228,7 +236,7 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
             raise _not_found()
         player_id = int(pid)
         from shotlab.config import Config
-        from shotlab.report import METRICS, _ref
+        from shotlab.report import EXPLAIN, METRICS, _ref
         from shotlab.storage import history, player_profile, player_shot_values
 
         prof = player_profile(db, player_id)
@@ -252,6 +260,8 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
             sess_focus.append({"session_dir": s["session_dir"], "recorded_at": s["recorded_at"] or "",
                                "focus": (rep or {}).get("focus")})
         trend = priority_trend(sess_focus, hist + coach_hist)
+        if trend:
+            trend["explain"] = EXPLAIN.get(trend["signal"], "")
         trend_points = []
         if trend:
             trend_points = [h for h in hist + coach_hist if h["key"] == trend["signal"]]
@@ -260,8 +270,10 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
             "focus_trend_history": trend_points,
             **prof,
             "metrics": [{"key": m.key, "label": m.label, "unit": m.unit, "nd": m.nd,
-                         "reference": _ref(rc, m.ref_field), "sd_thresholds": _ref(rc, m.sd_field)}
+                         "reference": _ref(rc, m.ref_field), "sd_thresholds": _ref(rc, m.sd_field),
+                         "explain": EXPLAIN.get(m.key, "")}
                         for m in METRICS],
+            "explain": {k: EXPLAIN[k] for k in ("height_cm", "made_pct")},
             "history": hist,
             "shots": player_shot_values(db, player_id, keys),
         })

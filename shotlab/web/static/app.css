@@ -179,3 +179,14 @@ svg.chart .hit:focus-visible { stroke: var(--series); stroke-width: 1; }
 .clip-meta { padding: .5rem .7rem .6rem; display: grid; gap: .2rem; }
 .clip-actions { display: flex; flex-wrap: wrap; gap: .3rem .9rem; margin-top: .2rem; }
 button.linklike { background: none; border: 0; padding: 0; min-height: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font-size: inherit; }
+
+/* Referencias de las gráficas */
+:root { --personal: rgba(37, 125, 224, .16); }
+@media (prefers-color-scheme: dark) { :root { --personal: rgba(51, 140, 237, .22); } }
+svg.chart .personal-band { fill: var(--personal); }
+.chart-explain { margin: .2rem 0 .3rem; color: var(--muted); font-size: .85rem; line-height: 1.35; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: .2rem 1rem; color: var(--muted); margin-top: .2rem; }
+.chart-legend .sw { display: inline-block; width: .9rem; height: .7rem; border-radius: 2px; vertical-align: -1px; }
+.sw-ref { background: var(--band); border: 1px solid var(--line); }
+.sw-personal { background: var(--personal); }
+td.has-explain { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; cursor: help; }
