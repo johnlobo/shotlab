@@ -537,17 +537,48 @@ def hoop_events(ball: pd.DataFrame, hoop: HoopTrack, cfg: BallConfig) -> list[Ho
     return events
 
 
+def drop_hoops_on_player(dets: pd.DataFrame, wrists: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
+                         margin: float = 0.2) -> pd.DataFrame:
+    """Quita las detecciones de aro que contienen una muñeca del tirador en ese instante.
+
+    El detector confunde a veces las manos y el balón por encima de la cabeza con un aro;
+    un aro de verdad nunca está donde están las muñecas. `wrists`: (t, x, y) de cada muñeca.
+    """
+    if dets.empty or not wrists:
+        return dets
+    is_hoop = dets["cls"] == HOOP_CLASS if "cls" in dets else np.ones(len(dets), bool)
+    keep = np.ones(len(dets), bool)
+    for i, (t, x, y, w, h) in enumerate(dets[["t", "x", "y", "w", "h"]].to_numpy(float)):
+        if not bool(np.asarray(is_hoop)[i]):
+            continue
+        if not np.isfinite(x):
+            continue
+        hw, hh = w * (0.5 + margin), h * (0.5 + margin)
+        for wt, wx, wy in wrists:
+            ok = np.isfinite(wx) & np.isfinite(wy)
+            if ok.sum() < 2:
+                continue
+            px, py = np.interp(t, wt[ok], wx[ok]), np.interp(t, wt[ok], wy[ok])
+            if abs(px - x) <= hw and abs(py - y) <= hh:
+                keep[i] = False
+                break
+    return dets[keep]
+
+
 def scan_baskets(video: Path, fps: float, n_frames: int, cfg: BallConfig, detector,
-                 cache: pd.DataFrame | None = None) -> tuple[list[HoopEvent], pd.DataFrame]:
+                 cache: pd.DataFrame | None = None, wrists: list | None = None
+                 ) -> tuple[list[HoopEvent], pd.DataFrame]:
     """Recorre el vídeo: aro a `hoop_fps` y, donde se ve, balón y aro a fps completo (un solo modelo)."""
     step = max(1, int(round(fps / cfg.hoop_fps)))
     coarse = detect_dual(video, list(range(0, n_frames, step)), fps, detector, cache)
-    segs = scan_hoop_segments(coarse[coarse["cls"] == HOOP_CLASS], cfg)
+    coarse_f = drop_hoops_on_player(coarse, wrists or [])
+    segs = scan_hoop_segments(coarse_f[coarse_f["cls"] == HOOP_CLASS], cfg)
     fine_frames = [f for a, b in segs for f in range(int(a * fps), min(n_frames, int(b * fps) + 1))]
     allf = detect_dual(video, fine_frames, fps, detector, coarse) if fine_frames else coarse
+    clean = drop_hoops_on_player(allf, wrists or [])
     events: list[HoopEvent] = []
     for a, b in segs:
-        w = allf[(allf["t"] >= a) & (allf["t"] <= b)]
+        w = clean[(clean["t"] >= a) & (clean["t"] <= b)]
         ht = hoop_track(w[w["cls"] == HOOP_CLASS][HOOP_COLUMNS], cfg)
         if ht is not None:
             balls = w[w["cls"] == BALL_CLASS_EBARD][["frame", "t", "x", "y", "w", "h", "conf"]]

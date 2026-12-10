@@ -242,7 +242,7 @@ def analyze_keypoints(
     if cfg.ball.enabled and cfg.ball.auto_hoop and cfg.ball.scan_baskets and len(cfg.ball.hoop) < 3:
         say("Canastas: buscando el aro y el balón que lo atraviesa…")
         try:
-            baskets = basket_stage(sdir, shots, fps, n_frames, cfg)
+            baskets = basket_stage(sdir, shots, fps, n_frames, cfg, smooth)
         except RuntimeError as e:
             say(f"  · Búsqueda de canastas no disponible: {e}")
     apply_manual_made(shots, cfg)
@@ -425,8 +425,12 @@ def ball_stage(sdir: Path, shots: list[Shot], smooth: pd.DataFrame, ang: pd.Data
         elif hoop_dets is not None:
             from shotlab.ball import hoop_track, judge_made_tracked
 
+            from shotlab.ball import drop_hoops_on_player
+
             hw = hoop_dets[(hoop_dets["t"] >= s.release.t - bc.window_before_s)
                            & (hoop_dets["t"] <= s.release.t + bc.window_after_s)]
+            hw = drop_hoops_on_player(hw, [(t_s, smooth[f"{sd}_wrist_x"].to_numpy(float),
+                                            smooth[f"{sd}_wrist_y"].to_numpy(float)) for sd in ("left", "right")])
             ht = hoop_track(hw, bc)
             if ht is None:
                 s.ball["hoop"] = {"source": "auto", "visible": False}
@@ -440,7 +444,8 @@ def ball_stage(sdir: Path, shots: list[Shot], smooth: pd.DataFrame, ang: pd.Data
                     s.ball["cross"] = [res.cross_x, res.cross_t]
 
 
-def basket_stage(sdir: Path, shots: list[Shot], fps: float, n_frames: int, cfg: Config) -> list[dict]:
+def basket_stage(sdir: Path, shots: list[Shot], fps: float, n_frames: int, cfg: Config,
+                 smooth: pd.DataFrame | None = None) -> list[dict]:
     """Canastas vistas (balón que atraviesa el aro) en todo el vídeo, asociadas a los tiros si se puede."""
     from shotlab.ball import create_hoop_detector, scan_baskets
 
@@ -448,8 +453,13 @@ def basket_stage(sdir: Path, shots: list[Shot], fps: float, n_frames: int, cfg: 
     path, meta = sdir / "basket_scan.parquet", sdir / "basket_scan.json"
     key = {"model": bc.hoop_model, "imgsz": bc.hoop_imgsz, "conf": bc.hoop_conf, "hoop_fps": bc.hoop_fps}
     cache = pd.read_parquet(path) if path.exists() and meta.exists() and json.loads(meta.read_text()) == key else None
+    wrists = []
+    if smooth is not None:
+        t = smooth["t"].to_numpy(float)
+        wrists = [(t, smooth[f"{s}_wrist_x"].to_numpy(float), smooth[f"{s}_wrist_y"].to_numpy(float))
+                  for s in ("left", "right")]
     events, dets = scan_baskets(sdir / "normalized.mp4", fps, n_frames, bc, create_hoop_detector(bc, cfg.pose.models_dir),
-                                cache)
+                                cache, wrists)
     dets.to_parquet(path, index=False)
     meta.write_text(json.dumps(key))
     out = []

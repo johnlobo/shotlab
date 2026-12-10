@@ -167,3 +167,17 @@ def test_hoop_events_ignore_spurious_ball_in_same_frame():
     off = off[off["conf"] < 0.9]
     ev = hoop_events(off, ht, cfg)
     assert len(ev) == 1 and ev[0].made is False
+
+
+def test_hoop_detections_on_the_shooters_hands_are_dropped():
+    from shotlab.ball import drop_hoops_on_player
+
+    dets = pd.DataFrame([(0, 1.0, 1, 300.0, 100.0, 80.0, 90.0, 0.3),   # "aro" sobre las manos: falso
+                         (0, 1.0, 1, 700.0, 200.0, 70.0, 100.0, 0.2),  # aro real, lejos del tirador
+                         (0, 1.0, 0, 305.0, 95.0, 30.0, 30.0, 0.8)],   # balón en las manos: se conserva
+                        columns=["frame", "t", "cls", "x", "y", "w", "h", "conf"])
+    t = np.array([0.0, 2.0])
+    wrists = [(t, np.array([310.0, 310.0]), np.array([110.0, 110.0])),
+              (t, np.array([np.nan, np.nan]), np.array([np.nan, np.nan]))]
+    out = drop_hoops_on_player(dets, wrists)
+    assert list(out["x"]) == [700.0, 305.0]
