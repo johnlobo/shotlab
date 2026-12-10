@@ -8,10 +8,10 @@ Seguridad:
   con nombres validados y comprobando que la ruta real queda dentro de --dir
   (también contra enlaces simbólicos).
 - Sin --write no tiene ninguna ruta que escriba o borre.
-- Con --write (SHOTLAB_WRITE=1): cada usuario (Remote-User de Authelia o el de la
-  autenticación básica) crea sus jugadores, sube vídeos, reprocesa y borra SUS sesiones; los
-  admin (SHOTLAB_ADMINS) ven y gestionan todo, incluidos los usuarios. Las rutas que escriben
-  exigen la cabecera X-ShotLab (contra CSRF) y origen propio. Los vídeos se reciben en
+- Con --write (SHOTLAB_WRITE=1): cuentas propias (data/web.db, contraseña con scrypt y cookie
+  de sesión HttpOnly/SameSite=Strict). Cada usuario crea sus jugadores, sube vídeos, reprocesa y
+  borra SUS sesiones; los admin ven y gestionan todo, incluidos los usuarios. Las rutas que
+  escriben exigen la cabecera X-ShotLab (contra CSRF) y origen propio. Los vídeos se reciben en
   streaming con tamaño máximo y extensión de vídeo, y se analizan en un proceso aparte.
 """
 
@@ -36,6 +36,7 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
 VIDEO_FILES = ("combined.mp4", "overlay.mp4", "normalized.mp4")
 JSON_FILES = ("report.json", "analysis.json", "session.json", "sync.json")
 MEDIA_TYPES = {".mp4": "video/mp4", ".png": "image/png", ".json": "application/json"}
+COOKIE = "shotlab_session"
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".avi", ".mkv", ".3gp")
 STATIC_FILES = {"app.js": "text/javascript", "studio.js": "text/javascript", "charts.js": "text/javascript", "app.css": "text/css"}
 
@@ -73,9 +74,9 @@ def _with_explain(defs):
 
 
 def create_app(results_dir: Path, user: str | None = None, password: str | None = None,
-               db_path: Path | None = None, write: bool = False, trusted_proxy: bool = False,
-               admins: tuple[str, ...] = (), start_worker: bool = True, max_upload_mb: int = 4096,
-               work_dir: Path | None = None) -> FastAPI:
+               db_path: Path | None = None, write: bool = False, start_worker: bool = True,
+               max_upload_mb: int = 4096, work_dir: Path | None = None,
+               cookie_secure: bool | None = None) -> FastAPI:
     root = Path(results_dir).resolve()
     data_dir = root.parent
     # Por defecto la base de datos está junto a la carpeta de resultados (data/shotlab.db)
@@ -86,7 +87,7 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
         from shotlab.web.accounts import Accounts
         from shotlab.web.worker import Worker
 
-        accounts = Accounts(data_dir / "web.db", admins)
+        accounts = Accounts(data_dir / "web.db")
         worker = Worker(accounts, work_dir or data_dir.parent, root, data_dir / "jobs")
 
     @asynccontextmanager
@@ -115,23 +116,17 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
                                 headers={"WWW-Authenticate": 'Basic realm="ShotLab"'})
 
     def identity(request: Request, creds: HTTPBasicCredentials | None = Depends(basic)) -> dict[str, Any]:
-        """Quién hace la petición. Sin modo escritura, todos ven todo (como siempre)."""
+        """Quién hace la petición. Sin modo escritura, todos ven todo (como siempre).
+
+        En modo escritura la identidad es la de la cuenta local (cookie de sesión); la autenticación
+        básica o el proxy, si los hay, solo son una barrera más por fuera.
+        """
         check_auth(creds)
         if not write:
             return {"username": None, "role": "admin", "write": False}
-        if auth_enabled:
-            name = creds.username if creds else None
-        elif trusted_proxy:
-            name = (request.headers.get("remote-user") or "").strip() or None
-        else:
-            name = "local"  # solo local (127.0.0.1), sin autenticación: el dueño de la máquina
-        if not name or len(name) > 100:
-            raise HTTPException(status_code=401, detail="Falta la identidad del usuario (Remote-User)")
-        u = accounts.touch_user(name)
-        if name == "local" and u["role"] != "admin":
-            u = accounts.update_user(name, role="admin")
-        if not u["active"]:
-            raise HTTPException(status_code=403, detail="Usuario desactivado")
+        u = accounts.session_user(request.cookies.get(COOKIE))
+        if u is None:
+            raise HTTPException(status_code=401, detail="Inicia sesión")
         return {"username": u["username"], "role": u["role"], "write": True}
 
     def is_admin(u: dict[str, Any]) -> bool:
@@ -200,11 +195,11 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
             return None
         return data if isinstance(data, dict) else None
 
-    @app.get("/", response_class=HTMLResponse, dependencies=[Depends(identity)])
+    @app.get("/", response_class=HTMLResponse, dependencies=[Depends(check_auth)])
     def index() -> HTMLResponse:
         return HTMLResponse((STATIC / "index.html").read_text(encoding="utf-8"))
 
-    @app.get("/static/{name}", dependencies=[Depends(identity)])
+    @app.get("/static/{name}", dependencies=[Depends(check_auth)])
     def static(name: str) -> FileResponse:
         if name not in STATIC_FILES:
             raise _not_found()
@@ -221,9 +216,15 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
         return d
 
     @app.get("/api/me")
-    def me(u: dict[str, Any] = Depends(identity)) -> JSONResponse:
-        return JSONResponse({"username": u["username"], "role": u["role"], "write": u["write"],
-                             "max_upload_mb": max_upload_mb if write else None})
+    def me(request: Request, creds: HTTPBasicCredentials | None = Depends(basic)) -> JSONResponse:
+        check_auth(creds)
+        if not write:
+            return JSONResponse({"username": None, "role": "admin", "write": False, "logged_in": True})
+        u = accounts.session_user(request.cookies.get(COOKIE))
+        if u is None:
+            return JSONResponse({"write": True, "logged_in": False, "has_users": accounts.has_users()})
+        return JSONResponse({"username": u["username"], "role": u["role"], "write": True, "logged_in": True,
+                             "max_upload_mb": max_upload_mb})
 
     @app.get("/api/sessions")
     def sessions(u: dict[str, Any] = Depends(identity)) -> JSONResponse:
@@ -404,12 +405,12 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
 
     if write:
         _write_routes(app, root, db, uploads, accounts, worker, identity, same_origin, can_see, require_admin,
-                      visible_dir, session_player, max_upload_mb)
+                      visible_dir, session_player, max_upload_mb, check_auth, basic, cookie_secure)
     return app
 
 
 def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origin, can_see, require_admin,
-                  visible_dir, session_player, max_upload_mb) -> None:
+                  visible_dir, session_player, max_upload_mb, check_auth, basic, cookie_secure) -> None:
     """Rutas del modo escritura (--write): jugadores, subida de vídeos, trabajos, borrado y usuarios."""
     import shutil
     import uuid
@@ -617,6 +618,53 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
                     shutil.rmtree(folder, ignore_errors=True)
         return JSONResponse({"deleted": removed})
 
+    # ---- inicio de sesión ----
+
+    import time
+
+    failures: dict[str, list[float]] = {}
+
+    def throttled(key: str) -> bool:
+        recent = [t for t in failures.get(key, []) if time.monotonic() - t < 600]
+        failures[key] = recent
+        return len(recent) >= 8
+
+    @app.post("/api/login", dependencies=guard)
+    async def login(request: Request, creds: HTTPBasicCredentials | None = Depends(basic)) -> JSONResponse:
+        check_auth(creds)
+        d = await body_json(request)
+        name = str(d.get("username") or "").strip().lower()[:60]
+        ip = request.client.host if request.client else "?"
+        if throttled("u:" + name) or throttled("ip:" + ip):
+            raise bad("Demasiados intentos fallidos; espera unos minutos", 429)
+        token = accounts.login(name, str(d.get("password") or ""))
+        if token is None:
+            failures.setdefault("u:" + name, []).append(time.monotonic())
+            failures.setdefault("ip:" + ip, []).append(time.monotonic())
+            raise bad("Usuario o contraseña incorrectos", 401)
+        failures.pop("u:" + name, None)
+        secure = cookie_secure if cookie_secure is not None else (
+            request.headers.get("x-forwarded-proto", request.url.scheme) == "https")
+        resp = JSONResponse({"ok": True})
+        resp.set_cookie(COOKIE, token, max_age=30 * 86400, httponly=True, samesite="strict", secure=secure, path="/")
+        return resp
+
+    @app.post("/api/logout", dependencies=guard)
+    def logout(request: Request) -> JSONResponse:
+        accounts.logout(request.cookies.get(COOKIE))
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(COOKIE, path="/")
+        return resp
+
+    @app.post("/api/me/password", dependencies=guard)
+    async def change_password(request: Request, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        d = await body_json(request)
+        try:
+            accounts.change_password(u["username"], str(d.get("current") or ""), str(d.get("new") or ""))
+        except ValueError as e:
+            raise bad(str(e)) from None
+        return JSONResponse({"ok": True, "relogin": True})
+
     # ---- usuarios (admin) ----
 
     @app.get("/api/users")
@@ -624,15 +672,27 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
         require_admin(u)
         return JSONResponse(accounts.users())
 
+    @app.post("/api/users", dependencies=guard)
+    async def create_user(request: Request, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        require_admin(u)
+        d = await body_json(request)
+        try:
+            r = accounts.create_user(str(d.get("username") or ""), str(d.get("password") or ""),
+                                     str(d.get("role") or "user"))
+        except ValueError as e:
+            raise bad(str(e)) from None
+        return JSONResponse(r, status_code=201)
+
     @app.patch("/api/users/{username}", dependencies=guard)
     async def update_user(username: str, request: Request, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
         require_admin(u)
-        if username == u["username"]:
-            raise bad("No puedes cambiar tu propio papel ni desactivarte")
         d = await body_json(request)
+        if username.lower() == u["username"].lower() and ("role" in d or "active" in d):
+            raise bad("No puedes cambiar tu propio papel ni desactivarte")
         try:
             r = accounts.update_user(username, role=d.get("role"),
-                                     active=None if "active" not in d else bool(d["active"]))
+                                     active=None if "active" not in d else bool(d["active"]),
+                                     password=d.get("password") or None)
         except KeyError:
             raise _not_found() from None
         except ValueError as e:
@@ -651,24 +711,30 @@ def run_server(results_dir: Path, host: str = "127.0.0.1", port: int = 8080, db_
     # Detrás de un proxy que ya autentica (Caddy + Authelia en el despliegue) no hace falta
     # una segunda contraseña: hay que pedirlo de forma explícita.
     behind_proxy = os.environ.get("SHOTLAB_TRUSTED_PROXY") == "1"
-    if not is_loopback(host) and not (user and password) and not behind_proxy:
+    write = write or os.environ.get("SHOTLAB_WRITE") == "1"
+    # En modo escritura todo (salvo la página de entrada) exige iniciar sesión con una cuenta local
+    if not is_loopback(host) and not (user and password) and not behind_proxy and not write:
         sys.exit(
             f"Negado: --host {host} expone el visor fuera de este servidor. Define SHOTLAB_USER y "
-            "SHOTLAB_PASSWORD para activar la autenticación (y ponlo detrás de HTTPS), usa un túnel SSH "
-            "o, si un proxy ya autentica delante, SHOTLAB_TRUSTED_PROXY=1."
+            "SHOTLAB_PASSWORD para activar la autenticación (y ponlo detrás de HTTPS), usa un túnel SSH, "
+            "si un proxy ya autentica delante, SHOTLAB_TRUSTED_PROXY=1, o usa --write (cuentas propias)."
         )
     if password and len(password) < 12:
         sys.exit("SHOTLAB_PASSWORD debe tener al menos 12 caracteres.")
     if not Path(results_dir).is_dir():
         sys.exit(f"No existe la carpeta {results_dir}")
-    write = write or os.environ.get("SHOTLAB_WRITE") == "1"
-    admins = tuple(a.strip() for a in os.environ.get("SHOTLAB_ADMINS", "").split(",") if a.strip())
-    if write and behind_proxy and not user and not admins:
-        sys.exit("Con --write detrás del proxy define SHOTLAB_ADMINS (usuarios de Authelia administradores).")
     max_mb = int(os.environ.get("SHOTLAB_MAX_UPLOAD_MB") or 4096)
-    app = create_app(results_dir, user, password, db_path, write=write,
-                     trusted_proxy=behind_proxy and not user, admins=admins, max_upload_mb=max_mb)
-    auth = ("con autenticación básica" if user
+    secure_env = os.environ.get("SHOTLAB_COOKIE_SECURE")
+    app = create_app(results_dir, user, password, db_path, write=write, max_upload_mb=max_mb,
+                     cookie_secure=None if secure_env is None else secure_env == "1")
+    if write:
+        from shotlab.web.accounts import Accounts
+
+        if not Accounts(Path(results_dir).resolve().parent / "web.db").has_users():
+            print("Aún no hay usuarios: crea el primer administrador con\n"
+                  "  python -m shotlab user add <nombre> --admin", file=sys.stderr)
+    auth = ("cuentas propias (web.db)" + (" + autenticación básica" if user else "") if write
+            else "con autenticación básica" if user
             else "autenticación delegada en el proxy" if behind_proxy and not is_loopback(host)
             else "sin autenticación (solo local)")
     print(f"ShotLab visor en http://{host}:{port}/ · {auth} · {'ESCRITURA (sesiones, subidas, cola)' if write else 'solo lectura'} · sirviendo {Path(results_dir).resolve()}",

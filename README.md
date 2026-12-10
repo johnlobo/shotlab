@@ -366,14 +366,27 @@ Con `--write` el visor deja de ser solo de lectura y añade:
 
 Usuarios y permisos:
 
-- La identidad la da Authelia (cabecera `Remote-User`, con `SHOTLAB_TRUSTED_PROXY=1`) o la autenticación
-  básica. Las cuentas se crean en Authelia y aparecen en ShotLab la primera vez que entran.
-- Cada jugador tiene un dueño. Un usuario solo ve, sube, reprocesa y borra lo de sus jugadores.
-- Los administradores (`SHOTLAB_ADMINS=usuario1,usuario2`) ven todo. También asignan dueño a los jugadores
-  creados con el CLI, que sin dueño solo ven ellos.
-- Las cuentas, la propiedad de cada jugador y la cola están en `data/web.db`, separado de `shotlab.db`,
-  que se puede reconstruir con `db sync`. Los vídeos subidos van a `data/uploads/` y los registros a
-  `data/jobs/`.
+- **Cuentas propias** en `data/web.db`, con usuario y contraseña. Las contraseñas se guardan con scrypt y
+  sal, y deben tener al menos 10 caracteres. No dependen de ningún proxy: funcionan en local, en Docker o
+  detrás de Authelia, que sigue siendo opcional como barrera extra.
+- El primer administrador se crea en el servidor:
+
+  ```bash
+  python -m shotlab user add papa --admin    # pide la contraseña
+  python -m shotlab user list
+  python -m shotlab user passwd papa
+  ```
+
+  Después, los administradores crean las demás cuentas desde la web (`#/users`). Cada usuario puede cambiar
+  su contraseña en «Mi cuenta».
+- La sesión se guarda en una cookie `HttpOnly` y `SameSite=Strict`, que es `Secure` por HTTPS
+  (`SHOTLAB_COOKIE_SECURE=1`) y dura 30 días. Cambiar la contraseña o desactivar la cuenta cierra sus
+  sesiones. Tras 8 intentos fallidos se bloquea la entrada durante 10 minutos.
+- Cada jugador tiene un dueño. Un usuario solo ve, sube, reprocesa y borra lo de sus jugadores. Los
+  administradores ven todo y asignan dueño a los jugadores creados con el CLI. Siempre queda al menos un
+  administrador activo.
+- La cola de análisis también está en `web.db`, separado de `shotlab.db`, que se puede reconstruir con
+  `db sync`. Los vídeos subidos van a `data/uploads/` y los registros a `data/jobs/`.
 - **Protección de las rutas que escriben**:
   - exigen la cabecera `X-ShotLab` y el mismo origen (contra CSRF);
   - los nombres se validan;
@@ -461,8 +474,9 @@ ejecutar `deploy-app shotlab`. El contenedor sirve la web en **modo escritura**
 
 - `data/` va montado en escritura;
 - `models/` va en solo lectura;
-- `SHOTLAB_ADMINS` dice qué usuarios de Authelia son administradores;
-- Caddy debe copiar `Remote-User` a la aplicación y admitir subidas grandes.
+- las cuentas son propias y el primer administrador se crea con
+  `docker exec -it shotlab python -m shotlab user add <nombre> --admin`;
+- Caddy debe admitir subidas grandes.
 
 El CLI del entorno de desarrollo sigue funcionando sobre los mismos datos.
 

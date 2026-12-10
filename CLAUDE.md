@@ -13,8 +13,8 @@ Análisis de la mecánica de tiro en baloncesto a partir de vídeo del móvil. U
 - **Web:** contenedor `shotlab` en vps1 (imagen `ghcr.io/johnlobo/shotlab`), en
   `https://shotlab.vps1.digitalpartners.es`, detrás de Caddy + Authelia. Funciona en modo escritura
   (`SHOTLAB_WRITE=1`): monta `data/` en escritura y `models/` en solo lectura. Lo que analices aquí
-  aparece allí sin desplegar nada. `SHOTLAB_TRUSTED_PROXY=1` solo se usa porque Authelia autentica
-  delante y pasa el usuario en `Remote-User`.
+  aparece allí sin desplegar nada. Las cuentas son propias de la app (`data/web.db`); Authelia delante
+  es solo una barrera extra opcional.
 
 ## Estado por fases
 1. Pose (MediaPipe), suavizado, ángulos, tiros, fases, release, informe, vídeo con esqueleto, SQLite: hecho.
@@ -31,7 +31,8 @@ Análisis de la mecánica de tiro en baloncesto a partir de vídeo del móvil. U
    canastas vistas con independencia del tiro (`ball.scan_baskets`): hecho.
 
 7. Sesiones desde la web: está hecho, con `serve --write`. Incluye:
-   - usuarios por `Remote-User` y admins por `SHOTLAB_ADMINS`;
+   - cuentas locales en `data/web.db` (scrypt, cookie de sesión) y comando `user add|passwd|list`;
+     así no depende de Authelia;
    - jugadores con dueño en `data/web.db`;
    - subida de vídeos en streaming;
    - una cola que analiza de uno en uno con el CLI en un subproceso (`shotlab/web/worker.py`);

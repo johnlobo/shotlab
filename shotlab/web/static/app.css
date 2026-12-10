@@ -231,3 +231,7 @@ progress { vertical-align: middle; width: 160px; }
 .job-done .job-st { background: var(--bg); color: var(--good); border: 1px solid var(--line); }
 .job-error .job-st { background: var(--warn-bg); color: var(--warn); }
 pre.log { white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: .5rem .7rem; font-size: .78rem; margin: .3rem 0 0; }
+form.login { max-width: 380px; }
+.newuser { margin: .6rem 0; }
+.newuser input { flex: 1 1 140px; }
+#nav .linklike { font-size: .85rem; }

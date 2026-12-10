@@ -491,5 +491,60 @@ def serve(
     run_server(results_dir=dir, host=host, port=port, db_path=db, write=write)
 
 
+user_app = typer.Typer(help="Cuentas de la web en modo escritura (data/web.db).", no_args_is_help=True)
+app.add_typer(user_app, name="user")
+
+
+def _accounts(data: Path):
+    from shotlab.web.accounts import Accounts
+
+    return Accounts(data / "web.db")
+
+
+def _ask_password() -> str:
+    p1 = typer.prompt("Contraseña", hide_input=True)
+    p2 = typer.prompt("Repite la contraseña", hide_input=True)
+    if p1 != p2:
+        raise typer.BadParameter("Las contraseñas no coinciden")
+    return p1
+
+
+@user_app.command("add")
+def user_add(
+    username: str = typer.Argument(..., help="Nombre de usuario (letras, números, . - _)."),
+    admin: bool = typer.Option(False, "--admin", help="Administrador: ve y gestiona todo."),
+    data: Path = typer.Option(Path("data"), "--data", help="Carpeta de datos (donde está web.db)."),
+) -> None:
+    """Crea una cuenta (pide la contraseña sin mostrarla)."""
+    try:
+        u = _accounts(data).create_user(username, _ask_password(), "admin" if admin else "user")
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    typer.echo(f"Usuario {u['username']} creado ({'administrador' if u['role'] == 'admin' else 'usuario'}).")
+
+
+@user_app.command("passwd")
+def user_passwd(
+    username: str = typer.Argument(...),
+    data: Path = typer.Option(Path("data"), "--data"),
+) -> None:
+    """Cambia la contraseña de una cuenta y cierra sus sesiones abiertas."""
+    try:
+        _accounts(data).update_user(username, password=_ask_password())
+    except KeyError:
+        raise typer.BadParameter(f"No existe el usuario {username}") from None
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    typer.echo("Contraseña cambiada.")
+
+
+@user_app.command("list")
+def user_list(data: Path = typer.Option(Path("data"), "--data")) -> None:
+    """Lista las cuentas."""
+    for u in _accounts(data).users():
+        typer.echo(f"{u['username']:<20} {u['role']:<6} {'activo' if u['active'] else 'desactivado':<12} "
+                   f"jugadores: {u['players']}  última entrada: {u['last_seen'] or '—'}")
+
+
 if __name__ == "__main__":
     app()

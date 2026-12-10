@@ -1,10 +1,6 @@
-# Añadir a ~/docker/caddy/Caddyfile en vps1 (vídeos de menores: siempre tras Authelia)
-# El snippet «authelia» debe copiar la identidad a la aplicación:
-#   forward_auth authelia:9091 {
-#       uri /api/authz/forward-auth
-#       copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
-#   }
-# ShotLab usa Remote-User para saber quién es cada usuario (sus jugadores y sesiones).
+# Añadir a ~/docker/caddy/Caddyfile en vps1.
+# ShotLab tiene sus propias cuentas (inicio de sesión en la web). Authelia delante es opcional:
+# una barrera más para vídeos de menores. Si la quitas, borra la línea «import authelia».
 shotlab.vps1.digitalpartners.es {
 	import authelia
 	request_body {

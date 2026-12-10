@@ -57,6 +57,10 @@ function el(tag, attrs = {}, ...children) {
 
 async function getJSON(url) {
   const r = await fetch(url, { credentials: "same-origin" });
+  if (r.status === 401 && typeof ME !== "undefined" && ME && ME.write && url !== "/api/me") {
+    ME = null;  // la sesión caducó: volver a la página de entrada
+    setTimeout(route, 0);
+  }
   if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
   return r.json();
 }
@@ -563,6 +567,7 @@ async function renderSession(id) {
 
 async function route() {
   await loadMe();
+  if (ME.write && !ME.logged_in) { renderLogin(); return; }
   const m = location.hash.match(/^#\/s\/(.+)$/);
   const p = location.hash.match(/^#\/p\/(\d+)$/);
   if (m) renderSession(decodeURIComponent(m[1]));
@@ -570,6 +575,7 @@ async function route() {
   else if (location.hash === "#/new") renderNew();
   else if (location.hash === "#/jobs") renderJobs();
   else if (location.hash === "#/users") renderUsers();
+  else if (location.hash === "#/account") renderAccount();
   else renderList();
   window.scrollTo(0, 0);
 }

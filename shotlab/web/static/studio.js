@@ -4,19 +4,77 @@
 
 let ME = null;
 
-async function loadMe() {
-  if (ME) return ME;
-  try { ME = await getJSON("/api/me"); } catch (e) { ME = { write: false, role: "admin" }; }
+async function loadMe(force) {
+  if (ME && !force) return ME;
+  try { ME = await getJSON("/api/me"); } catch (e) { ME = { write: false, role: "admin", logged_in: true }; }
   renderNav();
   return ME;
+}
+
+function renderLogin() {
+  document.title = "Entrar · ShotLab";
+  const user = el("input", { type: "text", autocomplete: "username", autocapitalize: "none", required: "", maxlength: "40" });
+  const pass = el("input", { type: "password", autocomplete: "current-password", required: "" });
+  const msg = el("div");
+  const go = el("button", { type: "submit", class: "primary" }, "Entrar");
+  const form = el("form", { class: "studio login" },
+    el("fieldset", {}, el("legend", {}, "Entrar"),
+      field("Usuario", user), field("Contraseña", pass), el("div", { class: "row" }, go), msg));
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    msg.replaceChildren();
+    go.disabled = true;
+    try {
+      await api("POST", "/api/login", { username: user.value, password: pass.value });
+      await loadMe(true);
+      route();
+    } catch (e) { msg.replaceChildren(notice("error", e.message)); go.disabled = false; pass.value = ""; pass.focus(); }
+  });
+  app.replaceChildren(el("h1", {}, "ShotLab"), form,
+    ME && ME.has_users === false ? el("p", { class: "muted small" },
+      "Aún no hay cuentas. Crea el primer administrador en el servidor: python -m shotlab user add <nombre> --admin") : null);
+  user.focus();
+}
+
+async function logout() {
+  try { await api("POST", "/api/logout"); } catch (e) { /* da igual */ }
+  ME = null;
+  await loadMe(true);
+  location.hash = "#/";
+  route();
+}
+
+async function renderAccount() {
+  document.title = "Mi cuenta · ShotLab";
+  const cur = el("input", { type: "password", autocomplete: "current-password" });
+  const n1 = el("input", { type: "password", autocomplete: "new-password", minlength: "10" });
+  const n2 = el("input", { type: "password", autocomplete: "new-password", minlength: "10" });
+  const msg = el("div");
+  const form = el("form", { class: "studio" },
+    el("fieldset", {}, el("legend", {}, "Cambiar contraseña"),
+      field("Contraseña actual", cur), field("Nueva contraseña", n1, "Al menos 10 caracteres."), field("Repite la nueva", n2),
+      el("div", { class: "row" }, el("button", { type: "submit", class: "primary" }, "Cambiar"))), msg);
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (n1.value !== n2.value) { msg.replaceChildren(notice("error", "Las contraseñas nuevas no coinciden.")); return; }
+    try {
+      await api("POST", "/api/me/password", { current: cur.value, new: n1.value });
+      ME = null;
+      await loadMe(true);
+      app.replaceChildren(notice("ok", "Contraseña cambiada. Entra de nuevo con la nueva."));
+      setTimeout(route, 1500);
+    } catch (e) { msg.replaceChildren(notice("error", e.message)); }
+  });
+  app.replaceChildren(el("h1", {}, "Mi cuenta"),
+    el("p", { class: "muted" }, `Usuario: ${ME.username}${ME.role === "admin" ? " (administrador)" : ""}`), form);
 }
 
 function renderNav() {
   const nav = document.getElementById("nav");
   const sub = document.querySelector("header.top .sub");
   if (!nav) return;
-  if (!ME || !ME.write) {
-    if (sub) sub.textContent = "visor de sesiones · solo lectura";
+  if (!ME || !ME.write || !ME.logged_in) {
+    if (sub) sub.textContent = ME && ME.write ? "" : "visor de sesiones · solo lectura";
     nav.replaceChildren();
     return;
   }
@@ -26,8 +84,9 @@ function renderNav() {
     el("a", { href: "#/new", class: "primary-link" }, "+ Nueva sesión"),
     el("a", { href: "#/jobs" }, "Análisis"),
     ME.role === "admin" ? el("a", { href: "#/users" }, "Usuarios") : null,
-    el("span", { class: "who", title: ME.role === "admin" ? "administrador" : "usuario" },
-      ME.username + (ME.role === "admin" ? " · admin" : "")));
+    el("a", { href: "#/account", class: "who", title: "Mi cuenta" },
+      ME.username + (ME.role === "admin" ? " · admin" : "")),
+    el("button", { type: "button", class: "linklike", onclick: logout }, "Salir"));
 }
 
 async function api(method, url, body) {
@@ -239,11 +298,11 @@ async function renderUsers() {
   } catch (e) { app.replaceChildren(notice("error", e.message)); return; }
   players = players.players || [];
   const rows = users.map((u) => {
-    const role = el("select", { disabled: u.fixed_admin || u.username === ME.username ? "" : null },
+    const self = u.username.toLowerCase() === ME.username.toLowerCase();
+    const role = el("select", { disabled: self ? "" : null },
       el("option", { value: "user" }, "Usuario"), el("option", { value: "admin" }, "Administrador"));
     role.value = u.role;
-    const active = el("input", { type: "checkbox", checked: u.active ? "" : null,
-      disabled: u.fixed_admin || u.username === ME.username ? "" : null });
+    const active = el("input", { type: "checkbox", checked: u.active ? "" : null, disabled: self ? "" : null });
     const save = async (body) => {
       msg.replaceChildren();
       try { await api("PATCH", "/api/users/" + encodeURIComponent(u.username), body); msg.replaceChildren(notice("ok", "Guardado.")); }
@@ -251,9 +310,14 @@ async function renderUsers() {
     };
     role.addEventListener("change", () => save({ role: role.value }));
     active.addEventListener("change", () => save({ active: active.checked }));
-    return el("tr", {}, el("td", {}, u.username, u.fixed_admin ? el("span", { class: "muted small" }, " (config)") : null),
+    const reset = el("button", { type: "button", class: "linklike" }, "Nueva contraseña");
+    reset.addEventListener("click", async () => {
+      const pw = window.prompt(`Nueva contraseña para ${u.username} (mínimo 10 caracteres). Se cerrarán sus sesiones abiertas.`);
+      if (pw) await save({ password: pw });
+    });
+    return el("tr", {}, el("td", {}, u.username),
       el("td", {}, role), el("td", {}, active), el("td", {}, String(u.players)),
-      el("td", { class: "muted small" }, u.last_seen ? fmtDate(u.last_seen) : "—"));
+      el("td", { class: "muted small" }, u.last_seen ? fmtDate(u.last_seen) : "—"), el("td", {}, reset));
   });
   const owners = users.map((u) => u.username);
   const prow = players.map((p) => {
@@ -267,11 +331,23 @@ async function renderUsers() {
     });
     return el("tr", {}, el("td", {}, p.name), el("td", {}, String(p.sessions)), el("td", {}, s));
   });
+  const nu = el("input", { type: "text", maxlength: "40", autocapitalize: "none", placeholder: "usuario" });
+  const np = el("input", { type: "password", autocomplete: "new-password", placeholder: "contraseña (10+)" });
+  const nr = el("select", {}, el("option", { value: "user" }, "Usuario"), el("option", { value: "admin" }, "Administrador"));
+  const add = el("button", { type: "button", class: "primary" }, "Crear cuenta");
+  add.addEventListener("click", async () => {
+    msg.replaceChildren();
+    try {
+      await api("POST", "/api/users", { username: nu.value, password: np.value, role: nr.value });
+      renderUsers();
+    } catch (e) { msg.replaceChildren(notice("error", e.message)); }
+  });
   app.replaceChildren(el("h1", {}, "Usuarios"),
-    el("p", { class: "muted" }, "Los usuarios aparecen aquí al entrar por primera vez (la cuenta se crea en Authelia). Cada uno ve y gestiona solo sus jugadores; los administradores, todo."),
+    el("p", { class: "muted" }, "Cada usuario ve y gestiona solo sus jugadores y sus sesiones; los administradores, todo."),
+    el("div", { class: "row newuser" }, nu, np, nr, add),
     msg,
     el("div", { class: "table-wrap" }, el("table", {},
-      el("thead", {}, el("tr", {}, ["Usuario", "Papel", "Activo", "Jugadores", "Última entrada"].map((h) => el("th", {}, h)))),
+      el("thead", {}, el("tr", {}, ["Usuario", "Papel", "Activo", "Jugadores", "Última entrada", ""].map((h) => el("th", {}, h)))),
       el("tbody", {}, rows))),
     el("h2", {}, "Dueño de cada jugador"),
     el("p", { class: "muted small" }, "Los jugadores creados con el CLI no tienen dueño hasta que se lo asignes."),
