@@ -238,6 +238,13 @@ def analyze_keypoints(
         except RuntimeError as e:
             warnings.append(f"Balón no analizado: {e}")
             say(f"  ⚠ {e}")
+    baskets = []
+    if cfg.ball.enabled and cfg.ball.auto_hoop and cfg.ball.scan_baskets and len(cfg.ball.hoop) < 3:
+        say("Canastas: buscando el aro y el balón que lo atraviesa…")
+        try:
+            baskets = basket_stage(sdir, shots, fps, n_frames, cfg)
+        except RuntimeError as e:
+            say(f"  · Búsqueda de canastas no disponible: {e}")
     apply_manual_made(shots, cfg)
 
     for s in shots:
@@ -280,6 +287,7 @@ def analyze_keypoints(
         "warnings": warnings,
         "base_warnings": base_warnings,
         "shots": [s.to_dict() for s in shots],
+        "baskets": baskets,
         "config": cfg.to_dict(),
     }
     write_json(sdir / "analysis.json", analysis)
@@ -353,6 +361,26 @@ def ball_stage(sdir: Path, shots: list[Shot], smooth: pd.DataFrame, ang: pd.Data
 
     t_s = smooth["t"].to_numpy(float)
     hoop = tuple(bc.hoop) if len(bc.hoop) >= 3 else None
+    # Aro automático: solo si no se ha marcado a mano
+    hoop_dets = None
+    if hoop is None and bc.auto_hoop:
+        from shotlab.ball import create_hoop_detector, detect_hoops
+
+        hpath, hmeta = sdir / "hoop_detections.parquet", sdir / "hoop_detections.json"
+        hkey = {"model": bc.hoop_model, "imgsz": bc.hoop_imgsz, "conf": bc.hoop_conf}
+        hcache = pd.read_parquet(hpath) if (hpath.exists() and hmeta.exists()
+                                            and json.loads(hmeta.read_text()) == hkey) else None
+        hstep = max(1, int(round(fps / bc.hoop_fps)))
+        hframes = sorted({f for s in shots for f in window_frames(s.release.frame, fps, n_frames, bc)[::hstep]})
+        hdone = set() if hcache is None else set(hcache["frame"].astype(int))
+        try:
+            hdet = create_hoop_detector(bc, cfg.pose.models_dir) if set(hframes) - hdone else None
+            hoop_dets = detect_hoops(sdir / "normalized.mp4", hframes, fps, hdet, hcache) if hdet else hcache
+            if hoop_dets is not None:
+                hoop_dets.to_parquet(hpath, index=False)
+                hmeta.write_text(json.dumps(hkey))
+        except RuntimeError as e:
+            say(f"  · Aro automático no disponible: {e}")
     for s in shots:
         wx = float(np.interp(s.release.t, t_s, smooth[f"{side}_wrist_x"].to_numpy(float)))
         wy = float(np.interp(s.release.t, t_s, smooth[f"{side}_wrist_y"].to_numpy(float)))
@@ -393,6 +421,50 @@ def ball_stage(sdir: Path, shots: list[Shot], smooth: pd.DataFrame, ang: pd.Data
             s.made, s.made_source = res.made, ("auto" if res.made is not None else None)
             s.ball["result_reason"] = res.reason
             s.ball["cross"] = [res.cross_x, res.cross_t]
+            s.ball["hoop"] = {"source": "manual"}
+        elif hoop_dets is not None:
+            from shotlab.ball import hoop_track, judge_made_tracked
+
+            hw = hoop_dets[(hoop_dets["t"] >= s.release.t - bc.window_before_s)
+                           & (hoop_dets["t"] <= s.release.t + bc.window_after_s)]
+            ht = hoop_track(hw, bc)
+            if ht is None:
+                s.ball["hoop"] = {"source": "auto", "visible": False}
+            else:
+                s.ball["hoop"] = {"source": "auto", "visible": True, "n_frames": ht.n_frames,
+                                  "first_t": round(ht.first_t, 3), "track": ht.to_list()}
+                if full:
+                    res = judge_made_tracked(full, ht, s.release.t, bc)
+                    s.made, s.made_source = res.made, ("auto_aro" if res.made is not None else None)
+                    s.ball["result_reason"] = res.reason
+                    s.ball["cross"] = [res.cross_x, res.cross_t]
+
+
+def basket_stage(sdir: Path, shots: list[Shot], fps: float, n_frames: int, cfg: Config) -> list[dict]:
+    """Canastas vistas (balón que atraviesa el aro) en todo el vídeo, asociadas a los tiros si se puede."""
+    from shotlab.ball import create_hoop_detector, scan_baskets
+
+    bc = cfg.ball
+    path, meta = sdir / "basket_scan.parquet", sdir / "basket_scan.json"
+    key = {"model": bc.hoop_model, "imgsz": bc.hoop_imgsz, "conf": bc.hoop_conf, "hoop_fps": bc.hoop_fps}
+    cache = pd.read_parquet(path) if path.exists() and meta.exists() and json.loads(meta.read_text()) == key else None
+    events, dets = scan_baskets(sdir / "normalized.mp4", fps, n_frames, bc, create_hoop_detector(bc, cfg.pose.models_dir),
+                                cache)
+    dets.to_parquet(path, index=False)
+    meta.write_text(json.dumps(key))
+    out = []
+    for e in events:
+        cands = [s for s in shots if e.t - bc.basket_link_s <= s.release.t <= e.t]
+        shot = max(cands, key=lambda s: s.release.t) if cands else None
+        if shot is not None and shot.made is None:
+            shot.made, shot.made_source = e.made, "auto_aro"
+            shot.ball["result_reason"] = e.reason
+        out.append({"t": round(e.t, 3), "made": e.made, "reason": e.reason,
+                    "shot": shot.index if shot is not None else None})
+    n_made = sum(1 for e in out if e["made"])
+    say(f"  {len(out)} llegada(s) del balón al aro: {n_made} canasta(s)"
+        + (f"; {sum(1 for e in out if e['shot'] is None)} sin tiro detectado" if out else ""))
+    return out
 
 
 def apply_manual_made(shots: list[Shot], cfg: Config) -> None:

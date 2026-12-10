@@ -146,6 +146,14 @@ def observations(analysis: dict, shots: list[dict], included: list[dict], consis
     out: list[dict[str, str]] = []
     names = {"side": "lateral", "diagonal": "diagonal", "front": "frontal"}
 
+    bk = analysis.get("baskets") or []
+    if bk:
+        n_made = sum(1 for b in bk if b["made"])
+        loose = sum(1 for b in bk if b["shot"] is None)
+        out.append({"level": "info", "text":
+                    f"Canastas vistas en el vídeo: {n_made} de {len(bk)} llegadas del balón al aro"
+                    + (f" ({loose} sin un tiro detectado: la pose no lo reconoció)" if loose else "") + "."})
+
     if not shots:
         out.append({"level": "warn", "text": "No se ha detectado ningún tiro en el vídeo."})
         return out

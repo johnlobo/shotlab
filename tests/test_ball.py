@@ -107,3 +107,63 @@ def test_no_track_without_ball_near_wrist():
     pos = ballistic()
     dets = make_dets(pos)
     assert track_ball(dets, REL, wrist_xy=(2000.0, 2000.0), torso_px=100, cfg=cfg) == []
+
+
+def test_hoop_track_filters_outliers_and_judges_with_moving_camera():
+    from shotlab.ball import BallDet, hoop_track, judge_made_tracked
+
+    cfg = BallConfig()
+    # La cámara se desplaza 120 px a la derecha durante 2 s: el aro "se mueve" en la imagen
+    rows = []
+    for k in range(21):
+        t = 1.0 + k * 0.1
+        cx = 300 + 60 * (t - 1.0)
+        rows.append((k, t, cx, 220.0, 70.0, 100.0, 0.2))
+    rows.append((5, 1.5, 40.0, 20.0, 20.0, 15.0, 0.5))  # falso positivo pequeño y lejos
+    rows.append((9, 1.9, 600.0, 600.0, 70.0, 100.0, 0.3))  # salto imposible
+    dets = pd.DataFrame(rows, columns=["frame", "t", "x", "y", "w", "h", "conf"])
+    ht = hoop_track(dets, cfg)
+    assert ht is not None and ht.n_frames == 21
+    x, y, d = ht.at(2.0)
+    assert x == pytest.approx(360, abs=1) and y == pytest.approx(220 - 50 + 12, abs=1) and d == pytest.approx(63)
+
+    # Balón que cae por el centro del aro siguiendo a la cámara -> dentro
+    pts = []
+    for k in range(40):
+        t = 1.0 + k * 0.05
+        hx, hy, _ = ht.at(t)
+        pts.append(BallDet(k, t, hx + 2.0, hy - 150 + 160 * (t - 1.0) ** 2 * 2, 10, 0.6))
+    assert judge_made_tracked(pts, ht, 1.0, cfg).made is True
+    # El mismo tiro, desplazado 80 px a un lado -> fuera
+    off = [BallDet(p.frame, p.t, p.x + 80, p.y, p.r, p.conf) for p in pts]
+    assert judge_made_tracked(off, ht, 1.0, cfg).made is False
+
+
+def test_hoop_track_needs_enough_frames():
+    from shotlab.ball import hoop_track
+
+    dets = pd.DataFrame([(0, 1.0, 300, 200, 70, 100, 0.3), (1, 1.1, np.nan, np.nan, np.nan, np.nan, 0.0)],
+                        columns=["frame", "t", "x", "y", "w", "h", "conf"])
+    assert hoop_track(dets, BallConfig()) is None
+
+
+def test_hoop_events_ignore_spurious_ball_in_same_frame():
+    from shotlab.ball import HoopTrack, hoop_events
+
+    cfg = BallConfig()
+    ht = HoopTrack(t=np.array([0.0, 2.0]), x=np.array([200.0, 210.0]), y=np.array([230.0, 230.0]),
+                   d=np.array([66.0, 66.0]), n_frames=20, first_t=0.0)
+    rows = []
+    for k in range(30):  # balón que cae por el centro del aro entre 0,5 y 1,4 s
+        t = 0.5 + k / 30
+        hx, hy, _ = ht.at(t)
+        rows.append((k, t, hx + 3, hy - 120 + 240 * (t - 0.5), 36, 36, 0.7))
+    rows.append((10, 0.5 + 10 / 30, 430.0, 650.0, 30, 30, 0.9))  # "balón" falso en el suelo, más confianza
+    ball = pd.DataFrame(rows, columns=["frame", "t", "x", "y", "w", "h", "conf"])
+    ev = hoop_events(ball, ht, cfg)
+    assert len(ev) == 1 and ev[0].made is True
+    # Mismo balón pasando a 2 diámetros del aro: llega al aro sin entrar
+    off = ball.assign(x=ball["x"] + 70)
+    off = off[off["conf"] < 0.9]
+    ev = hoop_events(off, ht, cfg)
+    assert len(ev) == 1 and ev[0].made is False

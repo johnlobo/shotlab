@@ -218,6 +218,28 @@ class BallConfig:
     max_cross_gap_s: float = 0.25
     made_manual: tuple[float, ...] = ()
     """Resultado a mano por tiro, en orden: 1 = dentro, 0 = fuera, -1 = no se sabe."""
+    auto_hoop: bool = True
+    """Detectar el aro automáticamente (si no se marca a mano y está el modelo `hoop_model`)."""
+    hoop_model: str = "ebard_yolov8n.onnx"
+    """Modelo de aros (YOLOv8n de E-BARD, CC-BY-4.0, en ONNX) dentro de models/."""
+    hoop_imgsz: int = 704
+    hoop_conf: float = 0.05
+    """Umbral bajo a propósito: la consistencia temporal filtra los falsos positivos."""
+    hoop_fps: float = 10.0
+    """Fotogramas por segundo en los que se busca el aro en la ventana de cada tiro."""
+    hoop_min_frames: int = 3
+    hoop_max_jump_w: float = 1.5
+    """Salto máximo (en anchos de aro) respecto a la mediana móvil para no descartar una detección."""
+    scan_baskets: bool = True
+    """Buscar canastas (balón que atraviesa el aro) en todo el vídeo, aunque no se detecte el tiro."""
+    hoop_ball_max_jump: float = 1.5
+    """Salto máximo del balón entre fotogramas (en diámetros de aro por cada 1/30 s)."""
+    hoop_event_gap_s: float = 1.0
+    """Separación mínima entre dos canastas/fallos detectados."""
+    basket_link_s: float = 2.5
+    """Una canasta se asocia al tiro cuyo release está como mucho esto antes."""
+    hoop_rim_y_frac: float = 0.12
+    hoop_rim_w_frac: float = 0.9
     hoop: tuple[float, ...] = ()
     """Aro marcado a mano: x, y (centro) y diámetro en píxeles del vídeo normalizado. Vacío = sin aro."""
 

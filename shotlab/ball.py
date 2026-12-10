@@ -341,3 +341,237 @@ def judge_made(track: list[BallDet], hoop: tuple[float, float, float], release_t
                 return ShotResult(True, "pasa por dentro del aro", xc, tc)
             return ShotResult(None, "cruza por dentro pero no se confirma la salida por debajo", xc, tc)
     return ShotResult(None, "no se observa el cruce con el aro (balón fuera del encuadre)")
+
+
+# ---------------------------------------------------------------------------------------
+# Aro detectado automáticamente (modelo E-BARD en ONNX; ver README)
+# ---------------------------------------------------------------------------------------
+
+HOOP_CLASS = 1  # clases del modelo: 0 balón, 1 aro, 2 jugador, 3 árbitro
+
+
+class HoopDetector:
+    """Detector de aros (YOLOv8n de E-BARD exportado a ONNX: no ejecuta código al cargarse)."""
+
+    def __init__(self, cfg: BallConfig, models_dir: str = "models"):
+        path = Path(models_dir) / cfg.hoop_model
+        if not path.is_file():
+            raise RuntimeError(f"No está el modelo de aros {path} (ver README, «Aro automático»)")
+        try:
+            from ultralytics import YOLO
+        except ImportError as e:
+            raise RuntimeError("Falta ultralytics: pip install -e '.[ball]'") from e
+        self.model = YOLO(str(path), task="detect")
+        self.cfg = cfg
+
+    def detect(self, frame_bgr: np.ndarray) -> list[tuple[float, float, float, float, float]]:
+        """(x, y, ancho, alto, confianza) de cada aro: caja de aro y red."""
+        res = self.model.predict(frame_bgr, imgsz=self.cfg.hoop_imgsz, conf=self.cfg.hoop_conf,
+                                 classes=[HOOP_CLASS], verbose=False)[0]
+        return [tuple(float(v) for v in b.xywh[0].tolist()) + (float(b.conf),) for b in res.boxes]
+
+
+def create_hoop_detector(cfg: BallConfig, models_dir: str = "models") -> HoopDetector:
+    return HoopDetector(cfg, models_dir)
+
+
+HOOP_COLUMNS = ["frame", "t", "x", "y", "w", "h", "conf"]
+
+
+def detect_hoops(video: Path, frames: list[int], fps: float, detector, cache: pd.DataFrame | None = None
+                 ) -> pd.DataFrame:
+    """Cajas de aro en los frames pedidos (con caché; fila NaN si no hay aro en ese frame)."""
+    done = set() if cache is None or cache.empty else set(cache["frame"].astype(int))
+    todo = sorted(set(int(f) for f in frames) - done)
+    rows = []
+    for f, img in iter_frames(video, todo):
+        dets = detector.detect(img)
+        if not dets:
+            rows.append((f, f / fps, np.nan, np.nan, np.nan, np.nan, 0.0))
+        for x, y, w, h, c in dets:
+            rows.append((f, f / fps, x, y, w, h, c))
+    new = pd.DataFrame(rows, columns=HOOP_COLUMNS)
+    if cache is not None and not cache.empty:
+        new = pd.concat([cache, new], ignore_index=True) if len(new) else cache.copy()
+    return new.sort_values(["frame", "conf"], ascending=[True, False]).reset_index(drop=True)
+
+
+@dataclass
+class HoopTrack:
+    """Posición del aro a lo largo del tiempo (la cámara puede moverse): centro del aro y diámetro."""
+    t: np.ndarray
+    x: np.ndarray
+    y: np.ndarray
+    d: np.ndarray
+    n_frames: int
+    first_t: float
+
+    def at(self, t: float) -> tuple[float, float, float]:
+        return (float(np.interp(t, self.t, self.x)), float(np.interp(t, self.t, self.y)),
+                float(np.interp(t, self.t, self.d)))
+
+    def to_list(self) -> list[list[float]]:
+        return [[round(float(a), 3), round(float(b), 1), round(float(c), 1), round(float(e), 1)]
+                for a, b, c, e in zip(self.t, self.x, self.y, self.d)]
+
+
+def hoop_track(dets: pd.DataFrame, cfg: BallConfig) -> HoopTrack | None:
+    """Filtra las detecciones por consistencia (tamaño y saltos) y devuelve la trayectoria del aro.
+
+    La caja del modelo abarca aro y red: el centro del aro está cerca de su borde superior
+    (`hoop_rim_y_frac`) y su diámetro es aproximadamente el ancho de la caja (`hoop_rim_w_frac`).
+    """
+    d = dets.dropna(subset=["x"])
+    if d.empty:
+        return None
+    # 1) Tamaño coherente con el aro más habitual (descarta cajas diminutas o enormes)
+    w_med, h_med = float(d["w"].median()), float(d["h"].median())
+    d = d[(d["w"].between(w_med * 0.6, w_med * 1.6)) & (d["h"].between(h_med * 0.6, h_med * 1.6))]
+    if d.empty:
+        return None
+    # 2) En cada fotograma, la caja más cercana al consenso de posición de los vecinos (±0,5 s)
+    tt, xx, yy = d["t"].to_numpy(float), d["x"].to_numpy(float), d["y"].to_numpy(float)
+    best = []
+    for f, g in d.groupby("frame"):
+        t0 = float(g["t"].iat[0])
+        near = np.abs(tt - t0) <= 0.5
+        cx, cy = float(np.median(xx[near])), float(np.median(yy[near]))
+        best.append(g.loc[(np.hypot(g["x"] - cx, g["y"] - cy)).idxmin()])
+    d = pd.DataFrame(best).sort_values("t")
+    if len(d) < cfg.hoop_min_frames:
+        return None
+    # Quita saltos imposibles respecto a la mediana móvil (falsos positivos aislados)
+    xm = d["x"].rolling(5, center=True, min_periods=1).median()
+    ym = d["y"].rolling(5, center=True, min_periods=1).median()
+    keep = (np.hypot(d["x"] - xm, d["y"] - ym) <= cfg.hoop_max_jump_w * w_med)
+    d = d[keep]
+    if len(d) < cfg.hoop_min_frames:
+        return None
+    rim_y = d["y"] - d["h"] / 2 + cfg.hoop_rim_y_frac * d["h"]
+    return HoopTrack(t=d["t"].to_numpy(float), x=d["x"].to_numpy(float), y=rim_y.to_numpy(float),
+                     d=(d["w"] * cfg.hoop_rim_w_frac).to_numpy(float), n_frames=len(d), first_t=float(d["t"].min()))
+
+
+def judge_made_tracked(track: list[BallDet], hoop: HoopTrack, release_t: float, cfg: BallConfig) -> ShotResult:
+    """Como `judge_made`, pero con el aro en movimiento: se trabaja en coordenadas relativas al aro."""
+    rel = []
+    for p in track:
+        hx, hy, _ = hoop.at(p.t)
+        rel.append(BallDet(p.frame, p.t, p.x - hx, p.y - hy, p.r, p.conf))
+    res = judge_made(rel, (0.0, 0.0, float(np.median(hoop.d))), release_t, cfg)
+    if res.cross_x is not None and res.cross_t is not None:
+        res.cross_x = res.cross_x + hoop.at(res.cross_t)[0]
+    return res
+
+
+# ---------------------------------------------------------------------------------------
+# Canastas vistas con independencia del cuerpo: el balón atraviesa el aro
+# ---------------------------------------------------------------------------------------
+
+BALL_CLASS_EBARD = 0
+
+
+def scan_hoop_segments(hoop_dets: pd.DataFrame, cfg: BallConfig) -> list[tuple[float, float]]:
+    """Tramos de tiempo en que el aro está en plano (detecciones con huecos de menos de 1 s)."""
+    d = hoop_dets.dropna(subset=["x"]).sort_values("t")
+    if d.empty:
+        return []
+    segs, a, b = [], None, None
+    for t in d["t"]:
+        if a is None:
+            a = b = t
+        elif t - b <= 1.0:
+            b = t
+        else:
+            segs.append((a, b))
+            a = b = t
+    segs.append((a, b))
+    return [(max(0.0, s - 0.5), e + 0.5) for s, e in segs if e - s >= 0.2 or len(d) >= cfg.hoop_min_frames]
+
+
+@dataclass
+class HoopEvent:
+    t: float
+    made: bool
+    reason: str
+    x: float
+    y: float
+
+
+def hoop_events(ball: pd.DataFrame, hoop: HoopTrack, cfg: BallConfig) -> list[HoopEvent]:
+    """Busca pasos del balón por el aro: cruce del plano del aro hacia abajo (dentro = canasta).
+
+    Un "fallo" es un balón que llega a la zona del aro bajando y no lo atraviesa por dentro.
+    """
+    b = ball.dropna(subset=["x"]).sort_values(["t", "conf"], ascending=[True, False])
+    b = b[(b["t"] >= hoop.t[0] - 0.2) & (b["t"] <= hoop.t[-1] + 0.2)]
+    # Un balón por fotograma: el más coherente con la trayectoria (evita pares real-falso)
+    pts, prev = [], None
+    for _, g in b.groupby("frame", sort=True):
+        if prev is None:
+            r = g.iloc[0]
+        else:
+            r = g.loc[np.hypot(g["x"] - prev[0], g["y"] - prev[1]).idxmin()]
+        t = float(r["t"])
+        hx, hy, hd = hoop.at(t)
+        if prev is not None and np.hypot(r["x"] - prev[0], r["y"] - prev[1]) > cfg.hoop_ball_max_jump * hd * max(
+                1.0, (t - prev[2]) * 30):
+            continue  # salto imposible: detección falsa
+        prev = (float(r["x"]), float(r["y"]), t)
+        pts.append((t, float(r["x"]) - hx, float(r["y"]) - hy, hd, float(r["x"]), float(r["y"])))
+    events: list[HoopEvent] = []
+    last_t = -1e9
+    for (t0, x0, y0, d0, *_), (t1, x1, y1, d1, X1, Y1) in zip(pts, pts[1:]):
+        if t1 - t0 > cfg.max_cross_gap_s or t1 - last_t < cfg.hoop_event_gap_s:
+            continue
+        d = (d0 + d1) / 2
+        if y0 < 0 <= y1:  # cruza el plano del aro hacia abajo
+            xc = x0 + (0 - y0) / (y1 - y0) * (x1 - x0)
+            if abs(xc) <= d / 2 * cfg.made_tolerance:
+                events.append(HoopEvent(t1, True, "el balón atraviesa el aro", X1, Y1))
+            elif abs(xc) <= d * 1.5:
+                events.append(HoopEvent(t1, False, "el balón baja junto al aro sin entrar", X1, Y1))
+            else:
+                continue
+            last_t = t1
+    return events
+
+
+def scan_baskets(video: Path, fps: float, n_frames: int, cfg: BallConfig, detector,
+                 cache: pd.DataFrame | None = None) -> tuple[list[HoopEvent], pd.DataFrame]:
+    """Recorre el vídeo: aro a `hoop_fps` y, donde se ve, balón y aro a fps completo (un solo modelo)."""
+    step = max(1, int(round(fps / cfg.hoop_fps)))
+    coarse = detect_dual(video, list(range(0, n_frames, step)), fps, detector, cache)
+    segs = scan_hoop_segments(coarse[coarse["cls"] == HOOP_CLASS], cfg)
+    fine_frames = [f for a, b in segs for f in range(int(a * fps), min(n_frames, int(b * fps) + 1))]
+    allf = detect_dual(video, fine_frames, fps, detector, coarse) if fine_frames else coarse
+    events: list[HoopEvent] = []
+    for a, b in segs:
+        w = allf[(allf["t"] >= a) & (allf["t"] <= b)]
+        ht = hoop_track(w[w["cls"] == HOOP_CLASS][HOOP_COLUMNS], cfg)
+        if ht is not None:
+            balls = w[w["cls"] == BALL_CLASS_EBARD][["frame", "t", "x", "y", "w", "h", "conf"]]
+            events += hoop_events(balls, ht, cfg)
+    return events, allf
+
+
+DUAL_COLUMNS = ["frame", "t", "cls", "x", "y", "w", "h", "conf"]
+
+
+def detect_dual(video: Path, frames: list[int], fps: float, detector, cache: pd.DataFrame | None) -> pd.DataFrame:
+    """Balón y aro con el modelo E-BARD en los frames pedidos (con caché)."""
+    done = set() if cache is None or cache.empty else set(cache["frame"].astype(int))
+    todo = sorted(set(int(f) for f in frames) - done)
+    rows = []
+    for f, img in iter_frames(video, todo):
+        res = detector.model.predict(img, imgsz=detector.cfg.hoop_imgsz, conf=detector.cfg.hoop_conf,
+                                     classes=[BALL_CLASS_EBARD, HOOP_CLASS], verbose=False)[0]
+        if not len(res.boxes):
+            rows.append((f, f / fps, -1, np.nan, np.nan, np.nan, np.nan, 0.0))
+        for bx in res.boxes:
+            x, y, w, h = (float(v) for v in bx.xywh[0].tolist())
+            rows.append((f, f / fps, int(bx.cls), x, y, w, h, float(bx.conf)))
+    new = pd.DataFrame(rows, columns=DUAL_COLUMNS)
+    if cache is not None and not cache.empty:
+        new = pd.concat([cache, new], ignore_index=True) if len(new) else cache.copy()
+    return new.sort_values(["frame", "conf"], ascending=[True, False]).reset_index(drop=True)

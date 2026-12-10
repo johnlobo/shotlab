@@ -198,6 +198,13 @@ def render_overlay(
                 hx, hy, hd = hoop
                 cv2.ellipse(frame, (int(hx), int(hy)), (int(hd / 2), max(3, int(hd / 8))), 0, 0, 360,
                             RELEASE_COLOR, max(2, thick - 1), cv2.LINE_AA)
+            for sh in shots:  # aro detectado automáticamente (se mueve con la cámara)
+                tk = ((sh.get("ball") or {}).get("hoop") or {}).get("track")
+                if tk and tk[0][0] - 0.3 <= t <= tk[-1][0] + 0.3:
+                    arr = np.array(tk, float)
+                    hx, hy, hd = (float(np.interp(t, arr[:, 0], arr[:, i])) for i in (1, 2, 3))
+                    cv2.ellipse(frame, (int(hx), int(hy)), (int(hd / 2), max(3, int(hd / 8))), 0, 0, 360,
+                                RELEASE_COLOR, max(2, thick - 1), cv2.LINE_AA)
             for sh in shots:
                 b = sh.get("ball") or {}
                 tr = sh["release"]["t"]
