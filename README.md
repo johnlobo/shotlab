@@ -322,7 +322,7 @@ rsync -avP ~/Videos/tiros/ usuario@mi-vps:/config/workspace/ShootLab/data/videos
 - **Varios tiros por vídeo**: sin problema. Deja al menos 1,5 s entre tiros (umbral `phases.min_shot_separation_s`).
 - **Dos cámaras**: da una palmada fuerte al empezar, delante de las dos. Una lateral, del lado del brazo de tiro, mide el cuerpo y el ángulo de salida; la otra, de frente o detrás del tirador con el aro en el encuadre, mide el acierto. Las dos fijas.
 
-## Visor web (solo lectura)
+## Visor web
 
 ```bash
 python -m shotlab serve --dir data/out --port 8090
@@ -341,6 +341,45 @@ python -m shotlab serve --dir data/out --port 8090
   - Solo sirve una lista cerrada de ficheros de cada sesión (vídeo, JSON y PNG). Valida los nombres y comprueba que la ruta real está dentro de `--dir`, también si hay enlaces simbólicos.
   - Añade cabeceras CSP, `nosniff` y `noindex`.
   - Si escucha en otra interfaz (`--host 0.0.0.0`), **se niega a arrancar** sin `SHOTLAB_USER` y `SHOTLAB_PASSWORD`, que activan la autenticación básica. La contraseña debe tener 12 caracteres o más.
+
+### Crear sesiones desde la web (modo escritura)
+
+```bash
+python -m shotlab serve --dir data/out --port 8090 --write     # o SHOTLAB_WRITE=1
+```
+
+Con `--write` el visor deja de ser solo de lectura y añade:
+
+- **Nueva sesión** (`#/new`): eliges o creas un jugador, con su estatura de ese día y su mano, la vista
+  (lateral o frontal), el nombre de la cámara y si se parte en un clip por tiro. Después subes uno o
+  varios vídeos, y cada vídeo es una sesión. La subida va en streaming, con barra de progreso, un
+  tamaño máximo (`SHOTLAB_MAX_UPLOAD_MB`, 4096 por defecto) y solo extensiones de vídeo.
+- **Análisis** (`#/jobs`): una cola que analiza los vídeos de uno en uno, en un proceso aparte
+  (`python -m shotlab analyze`), con el estado y el registro en vivo. Sobrevive a reinicios: los
+  trabajos a medias vuelven a la cola.
+- En cada sesión hay dos botones:
+  - **Reprocesar**: repite el análisis sin recalcular la pose, también en sus clips.
+  - **Borrar sesión**: borra la sesión con sus clips, su vídeo subido y sus filas en `shotlab.db`, y
+    pide confirmación antes.
+- **Usuarios** (`#/users`, solo administradores): papel (administrador o usuario), activar o desactivar,
+  y dueño de cada jugador.
+
+Usuarios y permisos:
+
+- La identidad la da Authelia (cabecera `Remote-User`, con `SHOTLAB_TRUSTED_PROXY=1`) o la autenticación
+  básica. Las cuentas se crean en Authelia y aparecen en ShotLab la primera vez que entran.
+- Cada jugador tiene un dueño. Un usuario solo ve, sube, reprocesa y borra lo de sus jugadores.
+- Los administradores (`SHOTLAB_ADMINS=usuario1,usuario2`) ven todo. También asignan dueño a los jugadores
+  creados con el CLI, que sin dueño solo ven ellos.
+- Las cuentas, la propiedad de cada jugador y la cola están en `data/web.db`, separado de `shotlab.db`,
+  que se puede reconstruir con `db sync`. Los vídeos subidos van a `data/uploads/` y los registros a
+  `data/jobs/`.
+- **Protección de las rutas que escriben**:
+  - exigen la cabecera `X-ShotLab` y el mismo origen (contra CSRF);
+  - los nombres se validan;
+  - los borrados solo actúan dentro de `--dir`;
+  - el registro que ve el usuario no muestra rutas del servidor.
+- Sin `--write` no existe ninguna de estas rutas: el visor sigue siendo de solo lectura.
 
 ### Acceso recomendado: túnel SSH
 
@@ -417,9 +456,15 @@ No uses servicios de almacenamiento en la nube si no cifras antes los datos (res
 
 Cada release publicada en GitHub (`.github/workflows/release.yml`) construye la imagen
 `ghcr.io/johnlobo/shotlab` y la despliega en vps1 por SSH, con una clave cuyo único permiso es
-ejecutar `deploy-app shotlab`. El contenedor solo sirve el **visor de solo lectura** sobre
-`data/` (montado en solo lectura), tras Caddy + Authelia (`deploy/Caddyfile.snippet`).
-El análisis sigue ejecutándose con el CLI en el entorno de desarrollo.
+ejecutar `deploy-app shotlab`. El contenedor sirve la web en **modo escritura**
+(`deploy/compose.yml`), tras Caddy + Authelia (`deploy/Caddyfile.snippet`):
+
+- `data/` va montado en escritura;
+- `models/` va en solo lectura;
+- `SHOTLAB_ADMINS` dice qué usuarios de Authelia son administradores;
+- Caddy debe copiar `Remote-User` a la aplicación y admitir subidas grandes.
+
+El CLI del entorno de desarrollo sigue funcionando sobre los mismos datos.
 
 La imagen nunca contiene vídeos ni resultados: `data/` y `models/` son volúmenes.
 `SHOTLAB_TRUSTED_PROXY=1` permite escuchar en `0.0.0.0` sin contraseña propia **solo** porque

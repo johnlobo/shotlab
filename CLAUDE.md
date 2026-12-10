@@ -10,10 +10,11 @@ Análisis de la mecánica de tiro en baloncesto a partir de vídeo del móvil. U
 - **Datos (nunca a git):** `data/` (vídeos, resultados, `shotlab.db`) y `models/`. Son vídeos de menores:
   nada público, nada a servicios externos. Ya están en `.gitignore` y `.dockerignore`.
 - **Análisis:** se ejecuta aquí con el CLI (`.venv`, `python -m shotlab analyze ...`). Tests: `python -m pytest`.
-- **Visor web de solo lectura:** contenedor `shotlab` en vps1 (imagen `ghcr.io/johnlobo/shotlab`), en
-  `https://shotlab.vps1.digitalpartners.es` detrás de Caddy + Authelia. Monta `data/` en solo lectura:
-  lo que analices aquí aparece allí sin desplegar nada. `SHOTLAB_TRUSTED_PROXY=1` solo se usa porque
-  Authelia autentica delante.
+- **Web:** contenedor `shotlab` en vps1 (imagen `ghcr.io/johnlobo/shotlab`), en
+  `https://shotlab.vps1.digitalpartners.es`, detrás de Caddy + Authelia. Funciona en modo escritura
+  (`SHOTLAB_WRITE=1`): monta `data/` en escritura y `models/` en solo lectura. Lo que analices aquí
+  aparece allí sin desplegar nada. `SHOTLAB_TRUSTED_PROXY=1` solo se usa porque Authelia autentica
+  delante y pasa el usuario en `Remote-User`.
 
 ## Estado por fases
 1. Pose (MediaPipe), suavizado, ángulos, tiros, fases, release, informe, vídeo con esqueleto, SQLite: hecho.
@@ -29,6 +30,16 @@ Análisis de la mecánica de tiro en baloncesto a partir de vídeo del móvil. U
    modelo E-BARD en ONNX (CC-BY-4.0, en `models/`, fuera de git e imagen; NO usar los `.pt`, son pickle) y
    canastas vistas con independencia del tiro (`ball.scan_baskets`): hecho.
 
+7. Sesiones desde la web: está hecho, con `serve --write`. Incluye:
+   - usuarios por `Remote-User` y admins por `SHOTLAB_ADMINS`;
+   - jugadores con dueño en `data/web.db`;
+   - subida de vídeos en streaming;
+   - una cola que analiza de uno en uno con el CLI en un subproceso (`shotlab/web/worker.py`);
+   - reprocesar, borrar y gestionar usuarios.
+
+   El código está en `shotlab/web/accounts.py`, `worker.py` y `static/studio.js`. Las varias cámaras
+   siguen solo por CLI.
+
 Fases 2, 3 y 5 pendientes de validar con vídeo lateral con trípode (ver README).
 
 ## Fase 5: decisiones
@@ -42,11 +53,17 @@ Fases 2, 3 y 5 pendientes de validar con vídeo lateral con trípode (ver README
 - `coach` lee los ficheros de la sesión (no recalcula la pose) y añade métricas `coach_*` a los tiros, que
   la base de datos guarda como línea base futura.
 
-## Fase 4: alcance acordado
-Solo lectura ampliada sobre `shotlab.db` (perfiles, historial por jugador, evolución de métricas), dentro
-del visor actual (`shotlab/web/`). **No incluye** subir vídeos ni lanzar análisis desde la web (abre rutas de
-escritura y exige cola de trabajos); queda como posible fase 5 si el usuario lo pide. El visor debe seguir
-sin rutas que escriban o borren y con la lista cerrada de ficheros servidos.
+## Web: reglas
+- Sin `--write`, el visor es de solo lectura: ninguna ruta escribe ni borra y la lista de ficheros
+  servidos es cerrada.
+- Con `--write` (pedido por el usuario el 2026-12-10), cada usuario solo ve y gestiona sus jugadores; los
+  admins, todo.
+- Toda ruta que escribe:
+  - exige `X-ShotLab: 1` y mismo origen;
+  - valida nombres;
+  - solo borra dentro de `--dir` o `data/uploads`.
+- `shotlab.db` sigue siendo un volcado que se reconstruye. La propiedad de los jugadores y la cola están
+  en `web.db`.
 
 ## Despliegue
 - CI (`.github/workflows/ci.yml`): pytest en cada push/PR a `main`.

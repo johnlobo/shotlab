@@ -1,23 +1,43 @@
 # Visor de ShotLab en vps1: ~/docker/shotlab/compose.yml
 # Desplegado por GitHub Actions (release.yml) a través de deploy-app: compose pull + up -d.
 # Usa :latest a propósito: la versión la decide el pipeline.
+#
+# Modo escritura (SHOTLAB_WRITE=1): los usuarios crean jugadores, suben vídeos y la cola los
+# analiza dentro del contenedor. Por eso data/ va en escritura y los modelos se montan aparte.
+# Para volver al visor de solo lectura: quita SHOTLAB_WRITE y pon :ro en data.
 services:
   shotlab:
     image: ghcr.io/johnlobo/shotlab:latest
     container_name: shotlab
     restart: unless-stopped
+    working_dir: /work
+    command: ["serve", "--dir", "data/out", "--host", "0.0.0.0", "--port", "8090"]
     environment:
-      # Authelia (en Caddy) ya autentica delante: sin segunda contraseña.
+      # Authelia (en Caddy) ya autentica delante y pasa el usuario en Remote-User.
       SHOTLAB_TRUSTED_PROXY: "1"
+      SHOTLAB_WRITE: "1"
+      # Usuarios de Authelia que son administradores (separados por comas). CÁMBIALO.
+      SHOTLAB_ADMINS: "tu_usuario_de_authelia"
+      SHOTLAB_MAX_UPLOAD_MB: "4096"
+      # Cachés de las librerías dentro de /tmp (el sistema de ficheros es de solo lectura)
+      HOME: /tmp
+      MPLCONFIGDIR: /tmp/mpl
+      YOLO_CONFIG_DIR: /tmp/ultralytics
     volumes:
-      # Resultados de los análisis (los genera el CLI en CloudCLI). Solo lectura.
-      - /home/ubuntu/z80/workspace/ShootLab/data:/data:ro
+      # Datos: vídeos subidos, resultados, shotlab.db y web.db. Compartido con el CLI de CloudCLI.
+      - /home/ubuntu/z80/workspace/ShootLab/data:/work/data
+      # Modelos (pose, balón, aro): fuera de la imagen. Solo lectura.
+      - /home/ubuntu/z80/workspace/ShootLab/models:/work/models:ro
+    tmpfs:
+      - /tmp:size=1g
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     networks: [proxy]
-    mem_limit: 512m
-    pids_limit: 100
+    # El análisis (pose + YOLO) necesita memoria; el visor solo, muy poca.
+    mem_limit: 3g
+    cpus: 3
+    pids_limit: 200
 
 networks:
   proxy:

@@ -91,7 +91,7 @@ async function renderList() {
     app.replaceChildren(el("p", { class: "warn" }, "No se pudieron cargar las sesiones: " + e.message));
     return;
   }
-  if (!items.length) {
+  if (!items.length && !(ME && ME.write)) {
     app.replaceChildren(el("h1", {}, "Sesiones"), el("p", { class: "muted" },
       "Aún no hay sesiones. Analiza un vídeo con: python -m shotlab analyze <vídeo> --player <nombre>"));
     return;
@@ -118,14 +118,19 @@ async function renderList() {
     const pl = await getJSON("/api/players");
     if (pl.players && pl.players.length) {
       parts.push(el("h1", {}, "Jugadores"), el("ul", { class: "list" }, pl.players.map((p) =>
-        el("li", {}, el("a", { class: "card", href: "#/p/" + p.id },
+        el("li", {}, el(p.id ? "a" : "div", { class: "card", href: p.id ? "#/p/" + p.id : null },
           el("div", { class: "player" }, p.name),
-          el("div", { class: "muted small" }, `${p.sessions} sesión${p.sessions === 1 ? "" : "es"} · ${p.shots} tiros válidos`),
+          el("div", { class: "muted small" }, p.id
+            ? `${p.sessions} sesión${p.sessions === 1 ? "" : "es"} · ${p.shots} tiros válidos`
+            : "Sin sesiones analizadas todavía"),
           el("div", { class: "small" }, p.last ? "Última: " + fmtDate(p.last) : ""),
-          p.last_height_cm ? el("div", { class: "badges" }, el("span", { class: "badge grey" }, `${fmt(p.last_height_cm, 0)} cm`)) : null)))));
+          el("div", { class: "badges" },
+            p.last_height_cm ? el("span", { class: "badge grey" }, `${fmt(p.last_height_cm, 0)} cm`) : null,
+            ME && ME.role === "admin" && ME.write ? el("span", { class: "badge grey" }, p.owner || "sin dueño") : null))))));
     }
   } catch (e) { /* sin base de datos: solo sesiones */ }
-  parts.push(el("h1", {}, "Sesiones"), list);
+  parts.push(el("h1", {}, "Sesiones"), items.length ? list : el("p", { class: "muted" },
+    "Aún no hay sesiones. ", el("a", { href: "#/new" }, "Crea la primera subiendo un vídeo")));
   app.replaceChildren(...parts);
 }
 
@@ -386,6 +391,7 @@ async function renderSession(id) {
         s.player_height_cm ? `${s.player_height_cm} cm` : null,
         d.hand ? `mano ${d.hand.side === "left" ? "izquierda" : "derecha"}` : null]
         .filter(Boolean).join(" · ")),
+    sessionActions(d, id),
   ];
 
   let video = null;
@@ -555,14 +561,18 @@ async function renderSession(id) {
   app.replaceChildren(...parts);
 }
 
-function route() {
+async function route() {
+  await loadMe();
   const m = location.hash.match(/^#\/s\/(.+)$/);
   const p = location.hash.match(/^#\/p\/(\d+)$/);
   if (m) renderSession(decodeURIComponent(m[1]));
   else if (p) renderPlayer(p[1]);
+  else if (location.hash === "#/new") renderNew();
+  else if (location.hash === "#/jobs") renderJobs();
+  else if (location.hash === "#/users") renderUsers();
   else renderList();
   window.scrollTo(0, 0);
 }
 
 window.addEventListener("hashchange", route);
-route();
+document.addEventListener("DOMContentLoaded", route);  // tras cargar studio.js

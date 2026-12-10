@@ -23,6 +23,7 @@ import os
 import re
 import secrets
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,7 @@ VIDEO_FILES = ("combined.mp4", "overlay.mp4", "normalized.mp4")
 JSON_FILES = ("report.json", "analysis.json", "session.json", "sync.json")
 MEDIA_TYPES = {".mp4": "video/mp4", ".png": "image/png", ".json": "application/json"}
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".avi", ".mkv", ".3gp")
-STATIC_FILES = {"app.js": "text/javascript", "charts.js": "text/javascript", "app.css": "text/css"}
+STATIC_FILES = {"app.js": "text/javascript", "studio.js": "text/javascript", "charts.js": "text/javascript", "app.css": "text/css"}
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -79,9 +80,6 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
     data_dir = root.parent
     # Por defecto la base de datos está junto a la carpeta de resultados (data/shotlab.db)
     db = Path(db_path) if db_path is not None else data_dir / "shotlab.db"
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, title="ShotLab")
-    basic = HTTPBasic(auto_error=False, realm="ShotLab")
-    auth_enabled = bool(user and password)
     accounts = worker = None
     uploads = data_dir / "uploads"
     if write:
@@ -90,10 +88,19 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
 
         accounts = Accounts(data_dir / "web.db", admins)
         worker = Worker(accounts, work_dir or data_dir.parent, root, data_dir / "jobs")
-        app.state.accounts, app.state.worker = accounts, worker
-        if start_worker:
-            app.add_event_handler("startup", worker.start)
-            app.add_event_handler("shutdown", worker.stop)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        if worker is not None and start_worker:
+            worker.start()
+        yield
+        if worker is not None:
+            worker.stop()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, title="ShotLab", lifespan=lifespan)
+    app.state.accounts, app.state.worker = accounts, worker
+    basic = HTTPBasic(auto_error=False, realm="ShotLab")
+    auth_enabled = bool(user and password)
 
     def check_auth(creds: HTTPBasicCredentials | None = Depends(basic)) -> None:
         if not auth_enabled:

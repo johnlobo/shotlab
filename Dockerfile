@@ -20,4 +20,4 @@ USER shotlab
 WORKDIR /work
 EXPOSE 8090
 ENTRYPOINT ["python", "-m", "shotlab"]
-CMD ["serve", "--dir", "/data/out", "--host", "0.0.0.0", "--port", "8090"]
+CMD ["serve", "--dir", "data/out", "--host", "0.0.0.0", "--port", "8090"]
