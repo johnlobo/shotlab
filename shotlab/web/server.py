@@ -421,9 +421,16 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
     guard = [Depends(same_origin)]
 
     async def body_json(request: Request) -> dict[str, Any]:
-        raw = await request.body()
-        if len(raw) > 10_000:
+        # Se corta en cuanto pasa del límite: /api/login no exige sesión y no debe poder
+        # llenar la memoria con un cuerpo enorme (el proxy admite subidas de varios GB).
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > 10_000:
             raise HTTPException(status_code=413, detail="Petición demasiado grande")
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > 10_000:
+                raise HTTPException(status_code=413, detail="Petición demasiado grande")
         try:
             data = json.loads(raw or b"{}")
         except ValueError:

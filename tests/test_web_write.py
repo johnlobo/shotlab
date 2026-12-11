@@ -224,3 +224,18 @@ def test_read_only_mode_has_no_write_routes(tmp_path):
     assert c.post("/api/players", json={"name": "X"}, headers=H).status_code in (404, 405)
     assert c.post("/api/uploads?player=X&filename=a.mp4", content=b"x", headers=H).status_code in (404, 405)
     assert not (tmp_path / "web.db").exists()
+
+
+def test_json_body_is_limited_before_reading_it_all(env):
+    """El cuerpo de las rutas JSON (login incluido, sin sesión) se corta a 10 KB."""
+    client, *_ = env
+    c = TestClient(env[1])
+    big = b'{"username": "' + b"a" * 20_000 + b'"}'
+    r = c.post("/api/login", content=big, headers={**H, "Content-Type": "application/json"})
+    assert r.status_code == 413
+    # Sin Content-Length (cuerpo en trozos) también se corta
+    def gen():
+        for _ in range(20):
+            yield b"a" * 1000
+    r = c.post("/api/login", content=gen(), headers={**H, "Content-Type": "application/json"})
+    assert r.status_code == 413
