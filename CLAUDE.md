@@ -5,8 +5,8 @@ Análisis de la mecánica de tiro en baloncesto a partir de vídeo del móvil. U
 
 ## Dónde vive cada cosa
 - **Código:** GitHub `johnlobo/shotlab` (público). Rama `main`. Este clon está en el contenedor
-  `z80-dev` de vps1 (`/config/workspace/ShootLab`) y sigue `origin/main`. Desde aquí no hay credenciales
-  de GitHub: no se puede `git push`; haz commits locales y avisa al usuario para publicar.
+  `z80-dev` de vps1 (`/config/workspace/ShootLab`) y sigue `origin/main`. `gh` está autenticado aquí:
+  se puede hacer push y release, pero solo cuando el usuario lo pide ("commit, push & release").
 - **Datos (nunca a git):** `data/` (vídeos, resultados, `shotlab.db`) y `models/`. Son vídeos de menores:
   nada público, nada a servicios externos. Ya están en `.gitignore` y `.dockerignore`.
 - **Análisis:** se ejecuta aquí con el CLI (`.venv`, `python -m shotlab analyze ...`). Tests: `python -m pytest`.
@@ -41,7 +41,18 @@ Análisis de la mecánica de tiro en baloncesto a partir de vídeo del móvil. U
    El código está en `shotlab/web/accounts.py`, `worker.py` y `static/studio.js`. Las varias cámaras
    siguen solo por CLI.
 
-Fases 2, 3 y 5 pendientes de validar con vídeo lateral con trípode (ver README).
+Estado a 2026-12-19:
+- v0.6.0 desplegada y funcionando en modo escritura.
+- Hay 1 cuenta de administrador en `web.db`.
+- Todavía no se ha subido ningún vídeo desde la web: la cola está vacía, no hay `data/uploads` y ningún
+  jugador tiene dueño. Los jugadores creados con el CLI solo los ve el admin hasta que les asigne dueño
+  en «Usuarios».
+
+Pendiente:
+- Validar las fases 2, 3 y 5 con vídeo lateral con trípode (ver README).
+- Confirmar las 7 canastas detectadas en el vídeo de 6 tiros (las de 55,7 s y 67,1 s son dudosas).
+- Primera subida real desde el móvil: comprobar el tamaño, el tiempo de análisis y la memoria (3 GB) en
+  el contenedor.
 
 ## Fase 5: decisiones
 - Línea base = mejores tiros del propio jugador (acertados si hay resultado) en sesiones anteriores, o la
@@ -70,7 +81,7 @@ Fases 2, 3 y 5 pendientes de validar con vídeo lateral con trípode (ver README
 - CI (`.github/workflows/ci.yml`): pytest en cada push/PR a `main`.
 - Release (`release.yml`): al publicar una release de GitHub construye la imagen y la despliega con
   `deploy-app shotlab` por SSH. Publica con `gh release create vX.Y.Z --generate-notes` (lo hace el usuario
-  o una sesión con GitHub). Versión actual: v0.5.2.
+  o una sesión con GitHub). Versión actual: v0.6.0 (desplegada el 2026-12-11).
 - Si falla el pull por red, repetir en vps1: `cd ~/docker/shotlab && docker compose pull && docker compose up -d` (o relanzar el job: `gh run rerun <id> --failed`).
 - Archivos de servidor en el repo: `deploy/compose.yml` y `deploy/Caddyfile.snippet`.
 
