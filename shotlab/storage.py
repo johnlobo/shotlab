@@ -131,9 +131,16 @@ def _migrate(con: sqlite3.Connection) -> None:
 
 
 def is_group(report: dict[str, Any]) -> bool:
-    """Grupos multicámara y vídeos partidos en clips: sus tiros cuentan en las sesiones hijas."""
+    """Sesiones cuyos tiros ya cuentan en otra, para no duplicarlos en el historial.
+
+    - Vídeo partido en clips: cuentan sus clips.
+    - Varias cámaras sincronizadas: cuenta el grupo (`counts`), no cada cámara (`sync.counted`).
+      Si no se pudieron sincronizar, el grupo no cuenta y cada cámara va por su lado.
+    """
     s = report.get("session") or {}
-    return s.get("type") == "multi" or bool(s.get("clips"))
+    if s.get("type") == "multi":
+        return not s.get("counts")
+    return bool(s.get("clips")) or bool((s.get("sync") or {}).get("counted"))
 
 
 def delete_session(db_path: str | Path, session_dir: str) -> None:

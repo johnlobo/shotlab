@@ -126,34 +126,118 @@ def test_csrf_guard(env):
     assert r.status_code == 403
 
 
+def _upload(c, name="a.mp4", content=b"x"):
+    r = c.post("/api/uploads", params={"filename": name}, content=content, headers=H)
+    assert r.status_code == 201, r.text
+    return r.json()["upload"]
+
+
+def _new_session(c, player, *views, **extra):
+    vids = [{"upload": _upload(c, f"{v}.mp4"), "view": v} for v in views]
+    return c.post("/api/sessions", json={"player": player, "videos": vids, **extra}, headers=H)
+
+
 def test_upload_creates_job_and_limits(env):
     client, app, root, data = env
     ana, luis = client("ana"), client("luis")
     ana.post("/api/players", json={"name": "Pablo", "height_cm": 140, "hand": "right"}, headers=H)
-    url = "/api/uploads?player=Pablo&filename=../../IMG 1.MOV&view=side"
-    r = ana.post(url, content=b"\x00" * 1000, headers=H)
+    up = _upload(ana, "../../IMG 1.MOV", b"\x00" * 1000)
+    assert app.state.accounts.jobs() == []  # subir no analiza nada hasta crear la sesión
+    body = {"player": "Pablo", "videos": [{"upload": up, "view": "side"}]}
+    # Otro usuario no puede usar ni a Pablo ni el vídeo de Ana
+    luis.post("/api/players", json={"name": "Hugo"}, headers=H)
+    assert luis.post("/api/sessions", json=body, headers=H).status_code == 404
+    assert luis.post("/api/sessions", json={**body, "player": "Hugo"}, headers=H).status_code == 410
+    r = ana.post("/api/sessions", json=body, headers=H)
     assert r.status_code == 201, r.text
     job = app.state.accounts.job(r.json()["job"])
     assert job["status"] == "queued" and job["player"] == "Pablo"
     assert job["params"]["height_cm"] == 140 and job["params"]["hand"] == "right"
     vp = Path(job["video_path"])
     assert vp.name == "IMG_1.mov" and (data / "uploads") in vp.parents
-    # Otro usuario no puede subir para Pablo, ni ver su trabajo
-    assert luis.post(url, content=b"x", headers=H).status_code == 404
+    assert ana.post("/api/sessions", json=body, headers=H).status_code == 410  # ya consumido
     assert luis.get(f"/api/jobs/{job['id']}").status_code == 404
     assert [j["id"] for j in ana.get("/api/jobs").json()] == [job["id"]]
+    assert "uploads" not in ana.get(f"/api/jobs/{job['id']}").text  # sin rutas del servidor
     # Extensión y tamaño
-    assert ana.post("/api/uploads?player=Pablo&filename=a.exe", content=b"x", headers=H).status_code == 400
+    assert ana.post("/api/uploads?filename=a.exe", content=b"x", headers=H).status_code == 400
     big = b"x" * (1024 * 1024 + 10)
-    assert ana.post("/api/uploads?player=Pablo&filename=a.mp4", content=big, headers=H).status_code == 413
+    assert ana.post("/api/uploads?filename=a.mp4", content=big, headers=H).status_code == 413
     assert len(list((data / "uploads").iterdir())) == 1  # la subida rechazada no deja restos
+
+
+def test_session_with_several_cameras(env):
+    client, app, root, data = env
+    ana = client("ana")
+    ana.post("/api/players", json={"name": "Pablo"}, headers=H)
+    r = _new_session(ana, "Pablo", "back", "side", "back", height_cm=150)
+    assert r.status_code == 201, r.text
+    job = app.state.accounts.job(r.json()["job"])
+    # La lateral pasa a ser la primera (referencia) y los nombres no se repiten
+    assert [(v["view"], v["camera"]) for v in job["params"]["videos"]] == [
+        ("side", "lateral"), ("back", "trasera"), ("back", "trasera2")]
+    cmd = app.state.worker.command(job)
+    assert cmd[3] == "analyze-multi" and [Path(c).name for c in cmd[4:7]] == ["side.mp4", "back.mp4", "back.mp4"]
+    assert [cmd[i + 1] for i, c in enumerate(cmd) if c == "--view"] == ["side", "back", "back"]
+    # Con un solo vídeo, el análisis de siempre con su vista
+    job1 = app.state.accounts.job(_new_session(ana, "Pablo", "back").json()["job"])
+    cmd1 = app.state.worker.command(job1)
+    assert cmd1[3] == "analyze" and cmd1[cmd1.index("--view") + 1] == "back"
+
+
+def test_session_input_is_validated(env):
+    client, app, root, data = env
+    ana = client("ana")
+    ana.post("/api/players", json={"name": "Pablo"}, headers=H)
+    up = _upload(ana)
+    post = lambda videos: ana.post("/api/sessions", json={"player": "Pablo", "videos": videos}, headers=H)  # noqa: E731
+    assert post([]).status_code == 400
+    assert post("x").status_code == 400
+    assert post([{"upload": up}]).status_code == 400  # falta la vista
+    assert post([{"upload": up, "view": "top"}]).status_code == 400
+    assert post([{"upload": up, "view": "side"}] * 2).status_code == 400  # repetido
+    assert post([{"upload": "../../out", "view": "side"}]).status_code == 410
+    assert _new_session(ana, "Pablo", *["side"] * 5).status_code == 400
+    assert app.state.accounts.jobs() == []
+    assert post([{"upload": up, "view": "side"}]).status_code == 201  # los errores no gastan el vídeo
+
+
+def test_abandoned_uploads_are_removed(env):
+    import os
+
+    client, app, root, data = env
+    ana = client("ana")
+    old, recent = _upload(ana), _upload(ana)
+    os.utime(data / "uploads" / old / "pending.json", (0, 0))
+    _upload(ana)
+    left = {p.name for p in (data / "uploads").iterdir()}
+    assert old not in left and recent in left and len(left) == 2
+
+
+def test_delete_group_removes_its_cameras(env):
+    client, app, root, data = env
+    ana = client("ana")
+    ana.post("/api/players", json={"name": "Pablo"}, headers=H)
+    jid = _new_session(ana, "Pablo", "side", "back").json()["job"]
+    _session(root, "g1", "Pablo", type="multi", sessions=["cam_a", "cam_b", "otra"])
+    for c in ("cam_a", "cam_b"):
+        _session(root, c, "Pablo", sync={"group": "g1"})
+    _session(root, "otra", "Pablo")  # la nombra el grupo, pero no es suya
+    app.state.accounts.next_job()
+    app.state.accounts.finish_job(jid, True, session_dir="g1")
+    assert ana.delete("/api/sessions/cam_a", headers=H).status_code == 400  # una cámara no se borra suelta
+    assert ana.post("/api/sessions/cam_a/reprocess", headers=H).status_code == 400
+    r = ana.delete("/api/sessions/g1", headers=H)
+    assert r.status_code == 200 and sorted(r.json()["deleted"]) == ["cam_a", "cam_b", "g1"]
+    assert (root / "otra").is_dir()
+    assert list((data / "uploads").iterdir()) == []  # y los dos vídeos subidos
 
 
 def test_worker_runs_job(env, tmp_path):
     client, app, root, data = env
     ana = client("ana")
     ana.post("/api/players", json={"name": "Pablo"}, headers=H)
-    jid = ana.post("/api/uploads?player=Pablo&filename=a.mp4", content=b"x", headers=H).json()["job"]
+    jid = _new_session(ana, "Pablo", "side").json()["job"]
     w = app.state.worker
     # Un «análisis» falso: crea la carpeta de sesión y anuncia el resultado como el CLI
     fake = tmp_path / "fake.py"
@@ -172,11 +256,24 @@ def test_worker_runs_job(env, tmp_path):
     assert "Normalizando" in j["log"]
     assert data.as_posix() not in j["log"]  # el registro no enseña rutas del servidor
     # Un fallo queda como error con su motivo
-    jid2 = ana.post("/api/uploads?player=Pablo&filename=b.mp4", content=b"x", headers=H).json()["job"]
+    jid2 = _new_session(ana, "Pablo", "side").json()["job"]
     w.command = lambda job: [sys.executable, "-c", "import sys; print('Error: vídeo ilegible'); sys.exit(2)"]
     w.run_job(app.state.accounts.next_job())
     j2 = ana.get(f"/api/jobs/{jid2}").json()
     assert j2["status"] == "error" and "ilegible" in j2["error"]
+
+
+def test_worker_reports_group_and_notes(env):
+    client, app, root, data = env
+    ana = client("ana")
+    ana.post("/api/players", json={"name": "Pablo"}, headers=H)
+    jid = _new_session(ana, "Pablo", "side", "back").json()["job"]
+    _session(root, "g1", "Pablo", type="multi")
+    out = f"⚠ Sin sincronizar: trasera\nGrupo en: {root / 'g1'}"
+    app.state.worker.command = lambda job: [sys.executable, "-c", f"print({out!r})"]
+    app.state.worker.run_job(app.state.accounts.next_job())
+    j = ana.get(f"/api/jobs/{jid}").json()
+    assert j["status"] == "done" and j["session_dir"] == "g1" and j["error"] == "Sin sincronizar: trasera"
 
 
 def test_delete_and_reprocess(env):

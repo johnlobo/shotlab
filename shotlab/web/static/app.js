@@ -26,6 +26,9 @@ const STATUS = {
   na: { icon: "—", label: "no medible (escorzo u oclusión)" },
   info: { icon: "", label: "sin rango de referencia" },
 };
+const VIEW_NAMES = { side: "lateral", front: "frontal", back: "trasera", diagonal: "diagonal" };
+const syncMethod = (m) => ({ audio_palmada: "por el sonido", audio_completo: "por el sonido", audio_sostenido: "por el silbato",
+  releases: "por los tiros, sin sonido común" }[m.replace("+releases", "")] || m) + (m.endsWith("+releases") ? ", afinado con los tiros" : "");
 const OBS_ICON = { ok: "✓", warn: "!", bad: "✗", info: "·" };
 const OBS_LABEL = { ok: "Bien", warn: "Atención", bad: "A mejorar", info: "Info" };
 
@@ -100,7 +103,9 @@ async function renderList() {
       "Aún no hay sesiones. Analiza un vídeo con: python -m shotlab analyze <vídeo> --player <nombre>"));
     return;
   }
-  items = items.filter((s) => !s.parent);  // los clips se abren desde su vídeo completo
+  // Los clips se abren desde su vídeo completo, y cada cámara, desde la sesión que las reúne
+  const ids = new Set(items.map((s) => s.id));
+  items = items.filter((s) => !s.parent && !(s.group && ids.has(s.group)));
   const list = el("ul", { class: "list" }, items.map((s) =>
     el("li", {}, el("a", { class: "card", href: "#/s/" + encodeURIComponent(s.id) },
       el("div", { class: "player" }, s.player || "¿?"),
@@ -108,9 +113,9 @@ async function renderList() {
       el("div", { class: "small" }, s.video || ""),
       el("div", { class: "badges" },
         el("span", { class: "badge" }, `${s.n_shots ?? 0} tiro${s.n_shots === 1 ? "" : "s"}`),
-        s.type === "multi" ? el("span", { class: "badge" }, `${s.n_cameras} cámaras sincronizadas`)
-          : el("span", { class: "badge grey" }, s.view === "front" ? "frontal" : "lateral"),
-        s.group ? el("span", { class: "badge grey" }, "en grupo") : null,
+        s.type === "multi" ? el("span", { class: "badge" }, `${s.n_cameras} cámaras${s.synced === false ? "" : " sincronizadas"}`)
+          : el("span", { class: "badge grey" }, VIEW_NAMES[s.view] || "lateral"),
+        s.synced === false ? el("span", { class: "badge grey" }, "⚠ sin sincronizar") : null,
         s.n_clips ? el("span", { class: "badge" }, `${s.n_clips} clips`) : null,
         s.camera ? el("span", { class: "badge grey" }, s.camera) : null,
         s.has_overlay ? null : el("span", { class: "badge grey" }, "sin esqueleto"),
@@ -324,7 +329,7 @@ async function renderPlayer(id) {
     const points = d.sessions.filter((s) => byS.has(s.session_dir)).map((s) => {
       const r = byS.get(s.session_dir);
       const L = labels[sessIndex.get(s.session_dir)];
-      const viewTxt = { side: "lateral", diagonal: "diagonal", front: "frontal" }[s.view_estimated] || s.view_estimated || "?";
+      const viewTxt = VIEW_NAMES[s.view_estimated] || s.view_estimated || "?";
       return { label: L.label, sub: L.sub, tooltipTitle: L.title, mean: r.mean, sd: r.sd, n: r.n,
         approx: r.n_approx > 0, shots: shotsByS.get(s.session_dir) || [],
         extra: `vista ${viewTxt}${s.fps ? ` · ${fmt(s.fps, 0)} fps` : ""}` };
@@ -369,7 +374,7 @@ async function renderPlayer(id) {
       el("td", {}, s.available ? el("a", { href: "#/s/" + encodeURIComponent(s.session_dir) }, fmtDate(s.recorded_at))
         : fmtDate(s.recorded_at)),
       el("td", {}, (s.video || "") + (s.sync_group ? " · en grupo" : "")),
-      el("td", {}, { side: "lateral", diagonal: "diagonal", front: "frontal" }[s.view_estimated] || "—"),
+      el("td", {}, VIEW_NAMES[s.view_estimated] || "—"),
       el("td", {}, fmt(s.fps, 0)), el("td", {}, String(s.shots_ok ?? 0)),
       el("td", {}, s.made_known ? `${s.made}/${s.made_known}` : "—")))))));
   app.replaceChildren(...parts);
@@ -414,7 +419,7 @@ async function renderSession(id) {
       el("button", { type: "button", onclick: step(-1), "aria-label": "Frame anterior" }, "◀ frame"),
       el("button", { type: "button", onclick: step(1), "aria-label": "Frame siguiente" }, "frame ▶"),
       ...speeds));
-    if (d.video_kind !== "overlay.mp4") {
+    if (d.video_kind === "normalized.mp4") {
       videoParts.push(el("p", { class: "muted small" }, "Vídeo normalizado (el vídeo con esqueleto aún no se genera)."));
     }
   } else {
@@ -436,12 +441,17 @@ async function renderSession(id) {
 
   if (d.sync && d.sync.cameras) {
     parts.push(el("h2", {}, "Cámaras"));
+    if (s.synced === false) {
+      parts.push(el("p", { class: "warn" }, "No se han podido sincronizar todas las cámaras: no se reconoce un mismo sonido claro " +
+        "en los vídeos. Cada una tiene su análisis por separado. La próxima vez, da una palmada fuerte o toca el silbato " +
+        "cuando ya estén grabando todas."));
+    }
     parts.push(el("ul", { class: "cams" }, d.sync.cameras.map((c) =>
       el("li", {},
         el("a", { href: "#/s/" + encodeURIComponent(c.session) }, c.camera),
         el("span", { class: "muted small" }, " · " + (c.method === "referencia" ? "referencia"
-          : `desfase ${fmt(c.offset_s, 3)} s (${c.method.replace(/_/g, " ")})`)
-          + (c.view ? ` · vista ${c.view === "side" ? "lateral" : c.view === "front" ? "frontal" : c.view}` : "")
+          : c.synced === false ? "sin sincronizar" : `desfase ${fmt(c.offset_s, 3)} s (${syncMethod(c.method)})`)
+          + (c.view ? ` · vista ${VIEW_NAMES[c.view] || c.view}` : "")
           + (c.release_pairs && c.method !== "referencia" ? ` · ${c.release_pairs.length} tiros emparejados` : "")
           + (c.release_residual_ms !== null && c.release_residual_ms !== undefined && c.method !== "referencia"
             ? ` (±${fmt(c.release_residual_ms, 0)} ms)` : "")),
@@ -469,6 +479,10 @@ async function renderSession(id) {
           el("span", {}, o.text))))));
   }
 
+  if (s.sync && s.sync.group && s.type !== "multi") {
+    parts.splice(1, 0, el("p", { class: "small" }, el("a", { href: "#/s/" + encodeURIComponent(s.sync.group) },
+      "↑ Sesión completa, con todas las cámaras")));
+  }
   // Cada clip enlaza a su vídeo completo
   if (s.parent) {
     parts.splice(1, 0, el("p", { class: "small" }, el("a", { href: "#/s/" + encodeURIComponent(s.parent) },

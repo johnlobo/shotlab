@@ -7,7 +7,9 @@ Cada cámara se analiza en 2D por separado (una sesión por cámara). Después:
    `sync.env_rate` Hz. La palmada inicial (y los botes del balón) son ataques
    bruscos que se ven igual en todos los micrófonos aunque cambien ganancia y
    ruido. Primero se busca en los primeros `search_window_s` segundos (palmada);
-   si la confianza es baja, en el audio completo.
+   si la confianza es baja, en el audio completo. Un silbato no es un ataque seco y su
+   trino confunde a esa envolvente: si lo anterior falla, se alinea con una envolvente
+   lenta y se comprueba con el espectro que el sonido es el mismo en las dos cámaras.
 2. Ajuste fino con los releases: se emparejan los tiros de las dos cámaras y el
    desfase se corrige con la mediana de las diferencias de release (absorbe el
    retraso audio-vídeo de cada móvil). Si no hay audio útil, se sincroniza solo
@@ -29,7 +31,7 @@ from typing import Any
 
 import numpy as np
 from scipy.io import wavfile
-from scipy.signal import butter, correlate, sosfiltfilt
+from scipy.signal import butter, correlate, sosfiltfilt, stft
 
 from shotlab.config import Config, SyncConfig
 
@@ -74,9 +76,11 @@ class AudioSync:
     confidence: float
     """Altura del pico frente al segundo mejor pico (≥ 1.5 suele ser fiable)."""
     window: str
-    """palmada (inicio) o completo."""
+    """palmada (inicio), completo o sostenido (silbato)."""
     clap_ref_s: float | None = None
     clap_cam_s: float | None = None
+    similarity: float | None = None
+    """Parecido espectral del sonido alineado (solo en el método sostenido)."""
 
 
 def _xcorr_offset(env_ref: np.ndarray, env_cam: np.ndarray, rate: float, max_lag_s: float,
@@ -106,8 +110,66 @@ def _xcorr_offset(env_ref: np.ndarray, env_cam: np.ndarray, rate: float, max_lag
     return float((lags[i] + frac) / rate), conf
 
 
+def slow_envelope(x: np.ndarray, sr: int, cfg: SyncConfig) -> np.ndarray:
+    """Entradas de sonidos sostenidos a `cfg.slow_rate` Hz: cuánto sube el nivel de una ventana a la siguiente."""
+    hop, w = max(1, int(round(sr / cfg.slow_rate))), max(2, int(round(cfg.slow_window_s * cfg.slow_rate)))
+    n = len(x) // hop
+    if n < 3 * w:
+        return np.zeros(0)
+    y = sosfiltfilt(butter(4, cfg.highpass_hz, btype="high", fs=sr, output="sos"), x)
+    power = np.mean(y[: n * hop].reshape(n, hop) ** 2, axis=1)
+    level = 0.5 * np.log(np.convolve(power, np.ones(w) / w, "same") + 1e-12)
+    level = np.maximum(level - np.median(level), 0.0)
+    h = w // 2
+    d = np.zeros(n)
+    d[h: n - h] = np.maximum(level[2 * h:] - level[: n - 2 * h], 0.0)
+    sd = d.std()
+    return (d - d.mean()) / sd if sd > 0 else d
+
+
+SPEC_HOP_S = 0.01
+
+
+def _spectrogram(x: np.ndarray, sr: int) -> np.ndarray:
+    """Espectrograma logarítmico (0,5-7 kHz, cada 10 ms) por encima del ruido de fondo de cada banda."""
+    hop = int(round(SPEC_HOP_S * sr))
+    f, _, z = stft(x, sr, nperseg=int(0.032 * sr), noverlap=int(0.032 * sr) - hop, boundary=None, padded=False)
+    p = np.log(np.abs(z[(f >= 500) & (f <= 7000)]) ** 2 + 1e-12)
+    return np.maximum(p - np.median(p, axis=1, keepdims=True) - 2.0, 0.0)
+
+
+def _similarity(spec_a: np.ndarray, spec_b: np.ndarray, t_a: float, offset: float) -> float:
+    """Parecido (coseno, 0-1) del sonido que empieza en t_a con lo que se oye en b en ese instante."""
+    ia = np.arange(int((t_a - 0.1) / SPEC_HOP_S), int((t_a + 0.7) / SPEC_HOP_S))
+    best = 0.0
+    for shift in range(-3, 4):
+        ib = ia - int(round(offset / SPEC_HOP_S)) + shift
+        ok = (ia >= 0) & (ia < spec_a.shape[1]) & (ib >= 0) & (ib < spec_b.shape[1])
+        if ok.sum() < len(ia) // 2:
+            continue
+        u, v = spec_a[:, ia[ok]], spec_b[:, ib[ok]]
+        norm = float(np.linalg.norm(u) * np.linalg.norm(v))
+        if norm > 0:
+            best = max(best, float((u * v).sum()) / norm)
+    return best
+
+
+def sustained_offset(xr: np.ndarray, sr_r: int, xc: np.ndarray, sr_c: int,
+                     cfg: SyncConfig) -> tuple[float | None, float, float]:
+    """Desfase por un sonido sostenido (silbato). Devuelve (desfase, confianza, parecido)."""
+    er, ec = slow_envelope(xr, sr_r, cfg), slow_envelope(xc, sr_c, cfg)
+    off, conf = _xcorr_offset(er, ec, cfg.slow_rate, cfg.max_lag_s, cfg.slow_peak_exclusion_s)
+    if off is None or conf < cfg.min_confidence:
+        return None, conf, 0.0
+    sr_spec, sc_spec = _spectrogram(xr, sr_r), _spectrogram(xc, sr_c)
+    # En los dos sentidos: el sonido más fuerte de cada cámara tiene que oírse también en la otra
+    sim = min(_similarity(sr_spec, sc_spec, float(np.argmax(er)) / cfg.slow_rate, off),
+              _similarity(sc_spec, sr_spec, float(np.argmax(ec)) / cfg.slow_rate, -off))
+    return (off if sim >= cfg.min_similarity else None), conf, sim
+
+
 def audio_offset(ref_wav: str | Path, cam_wav: str | Path, cfg: SyncConfig) -> AudioSync:
-    """Desfase por audio entre dos cámaras: primero con la palmada inicial; si falla, con todo el audio."""
+    """Desfase por audio entre dos cámaras: palmada inicial, todo el audio y, por último, silbato."""
     sr_r, xr = load_audio(ref_wav)
     sr_c, xc = load_audio(cam_wav)
     er, ec = onset_envelope(xr, sr_r, cfg), onset_envelope(xc, sr_c, cfg)
@@ -122,6 +184,10 @@ def audio_offset(ref_wav: str | Path, cam_wav: str | Path, cfg: SyncConfig) -> A
             off, conf, window = off2, conf2, "completo"
     clap_r = float(np.argmax(er[:w]) / cfg.env_rate) if er[:w].size else None
     clap_c = float(np.argmax(ec[:w]) / cfg.env_rate) if ec[:w].size else None
+    if off is None or conf < cfg.min_confidence:
+        off3, conf3, sim = sustained_offset(xr, sr_r, xc, sr_c, cfg)
+        if off3 is not None:
+            return AudioSync(off3, conf3, "sostenido", clap_r, clap_c, round(sim, 3))
     return AudioSync(off, conf, window, clap_r, clap_c)
 
 
@@ -187,6 +253,8 @@ class CameraSync:
     offset_s: float
     method: str
     audio: dict[str, Any] | None = None
+    synced: bool = True
+    """False si no hubo forma de sincronizarla: su desfase (0) no significa nada."""
     release_pairs: list[list[float]] = field(default_factory=list)
     release_residual_ms: float | None = None
     warnings: list[str] = field(default_factory=list)
@@ -227,12 +295,15 @@ def compute_sync(dirs: list[Path], cfg: SyncConfig, reference: int = 0) -> list[
                 cs.offset_s, cs.method = new, cs.method + "+releases"
         else:
             if a is not None:
-                cs.warnings.append(f"audio poco fiable (confianza {a.confidence:.2f}): ¿hubo palmada al inicio?")
+                cs.warnings.append(f"audio poco fiable (confianza {a.confidence:.2f}): ¿se oye la misma palmada o silbato en los dos vídeos?")
             off, n = releases_only_offset(ref_rel, cam_rel, cfg)
             if off is not None:
                 cs.offset_s, cs.method = off, "releases"
             else:
-                cs.warnings.append("no se pudo sincronizar: sin audio útil ni releases suficientes en común")
+                cs.synced = False
+                cs.warnings.append("no se pudo sincronizar: sin un sonido común claro ni tiros suficientes en común")
+                out.append(cs)
+                continue
         pairs = match_releases(ref_rel, cam_rel, cs.offset_s, cfg.release_tolerance_s)
         cs.release_pairs = [[i, j, round(dd * 1000, 1)] for i, j, dd in pairs]
         if pairs:
@@ -248,7 +319,7 @@ def compute_sync(dirs: list[Path], cfg: SyncConfig, reference: int = 0) -> list[
 ANGLE_KEYS_SIDE = {"elbow_at_release_deg", "elbow_set_point_deg", "elbow_at_load_deg", "knee_flexion_deg",
                    "knee_min_deg", "hip_at_load_deg", "hip_at_release_deg", "trunk_lean_at_release_deg",
                    "launch_angle_deg", "launch_speed_ms"}
-VIEW_RANK = {"side": 0, "diagonal": 1, "front": 2, None: 3}
+VIEW_RANK = {"side": 0, "diagonal": 1, "front": 2, "back": 2, None: 3}
 
 
 def _source_rank(key: str, shot: dict, fps: float) -> tuple:
@@ -310,10 +381,11 @@ def combine_reports(dirs: list[Path], syncs: list[CameraSync], reference: int, c
                         fps=max(fps) if fps else None,
                         hoop=next(((r.get("session") or {}).get("hoop") for r in reps
                                    if (r.get("session") or {}).get("hoop")), None)),
-        "view_estimate": {"view": "side" if any(c.view == "side" for c in syncs) else
-                          (ref.get("view_estimate") or {}).get("view")},
+        "view_estimate": {"view": "side" if any(c.view == "side" and c.synced for c in syncs) else
+                          (ref.get("view_estimate") or {}).get("view"),
+                          "yaw_deg": (ref.get("view_estimate") or {}).get("yaw_deg")},
         "hand": ref.get("hand"),
-        "warnings": [w for c in syncs for w in c.warnings],
+        "warnings": [f"Cámara {c.camera}: {w}" for c in syncs for w in c.warnings],
         "shots": shots,
     }
     # build_report vuelve a valorar cada métrica con la vista del tiro combinado: los ángulos solo
@@ -391,14 +463,23 @@ def create_group(dirs: list[Path], cfg: Config, name: str | None = None, referen
                             Path(f"multi-{len(dirs)}cam"), slugify(name) if name else None)
     say(f"Grupo multicámara: {gdir}")
     for c in syncs:
-        txt = "referencia" if c.method == "referencia" else f"{c.offset_s:+.3f} s ({c.method})"
+        txt = "referencia" if c.method == "referencia" else \
+            f"{c.offset_s:+.3f} s ({c.method})" if c.synced else "SIN SINCRONIZAR"
         res = f" · releases emparejados {len(c.release_pairs)}, residuo {c.release_residual_ms} ms" \
-            if c.method != "referencia" else ""
+            if c.method != "referencia" and c.synced else ""
         say(f"  {c.camera:<10} {txt}{res}")
         for w in c.warnings:
             say(f"    ⚠ {w}")
 
+    all_synced = all(c.synced for c in syncs)
+    any_synced = any(c.synced for k, c in enumerate(syncs) if k != reference)
+    if not all_synced:
+        say("⚠ Sin sincronizar: " + ", ".join(c.camera for c in syncs if not c.synced))
+
     report = combine_reports(dirs, syncs, reference, cfg)
+    focus = _read(dirs[reference], "report.json").get("focus")
+    if focus:
+        report["focus"] = focus  # «qué trabajar» sale de la cámara de referencia (la lateral, si la hay)
     sync_info = {
         "reference": syncs[reference].session,
         "convention": "t_referencia = t_camara + offset_s",
@@ -416,6 +497,8 @@ def create_group(dirs: list[Path], cfg: Config, name: str | None = None, referen
         "n_shots": len(report["shots"]),
         "fps": report["session"].get("fps"),
         "sessions": [d.name for d in dirs],
+        "synced": all_synced,
+        "counts": any_synced,  # en el historial cuenta el grupo, no cada cámara (storage.is_group)
     }
     report["session"] = dict(report["session"], **session)
     report["sync"] = sync_info
@@ -432,7 +515,7 @@ def create_group(dirs: list[Path], cfg: Config, name: str | None = None, referen
     for d, c in zip(dirs, syncs):
         ses = _read(d, "session.json")
         ses["sync"] = {"group": gdir.name, "reference": syncs[reference].session, "offset_s": c.offset_s,
-                       "method": c.method}
+                       "method": c.method, "synced": c.synced, "counted": any_synced and c.synced}
         write_json(d / "session.json", ses)
         for fname in ("analysis.json", "report.json"):
             if (d / fname).is_file():
@@ -440,17 +523,23 @@ def create_group(dirs: list[Path], cfg: Config, name: str | None = None, referen
                 data["session"] = ses
                 write_json(d / fname, data)
     if cfg.storage.enabled:
-        from shotlab.storage import save_session_dir
+        from shotlab.storage import delete_session, is_group, save_session_dir
 
         try:
-            for d in dirs:
+            # Primero se guarda y después se borra: borrar la última sesión de un jugador borra al jugador
+            covered = {d: is_group(_read(d, "report.json")) for d in (*dirs, gdir)}
+            for d in (d for d, c in covered.items() if not c):
                 save_session_dir(cfg.storage.db_path, d)
+            for d in (d for d, c in covered.items() if c):
+                delete_session(cfg.storage.db_path, d.name)
         except Exception as e:  # noqa: BLE001
             say(f"  ⚠ No se pudo actualizar la base de datos: {e}")
-    if cfg.sync.combined_video:
+    # Una cámara sin sincronizar no entra en el vídeo combinado: saldría desalineada sin que se note
+    ok = [(d, c) for d, c in zip(dirs, syncs) if c.synced]
+    if cfg.sync.combined_video and len(ok) > 1:
         say("Vídeo combinado sincronizado…")
         try:
-            combined_video(dirs, syncs, gdir / "combined.mp4", cfg.sync)
+            combined_video([d for d, _ in ok], [c for _, c in ok], gdir / "combined.mp4", cfg.sync)
         except RuntimeError as e:
             say(f"  ⚠ {e}")
     from shotlab.pipeline import print_observations

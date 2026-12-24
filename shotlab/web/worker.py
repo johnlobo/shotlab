@@ -19,7 +19,9 @@ from typing import Any
 
 from shotlab.web.accounts import Accounts
 
-RESULT_RE = re.compile(r"^Resultados (?:en|actualizados en):\s*(.+?)\s*$", re.M)
+RESULT_RE = re.compile(r"^(?:Resultados en|Resultados actualizados en|Grupo en):\s*(.+?)\s*$", re.M)
+# Avisos de `analyze-multi` que el usuario debe ver aunque el trabajo termine bien
+NOTE_RE = re.compile(r"^⚠ ((?:No se pudo analizar la cámara|Solo queda una cámara|Sin sincronizar).*)$", re.M)
 
 
 class Worker:
@@ -64,6 +66,15 @@ class Worker:
     def command(self, job: dict[str, Any]) -> list[str]:
         p = job["params"]
         base = [self.python, "-m", "shotlab"]
+        videos = p.get("videos") or []
+        if job["kind"] == "analyze" and len(videos) > 1:
+            cmd = base + ["analyze-multi", *(v["path"] for v in videos), "--player", job["player"],
+                          "--out", str(self.results_dir), "--hand", p.get("hand") or "auto"]
+            for v in videos:
+                cmd += ["--camera", v["camera"], "--view", v["view"]]
+            if p.get("height_cm"):
+                cmd += ["--height-cm", str(float(p["height_cm"]))]
+            return cmd
         if job["kind"] == "analyze":
             cmd = base + ["analyze", job["video_path"], "--player", job["player"],
                           "--out", str(self.results_dir), "--camera", p.get("camera") or "cam1",
@@ -84,12 +95,14 @@ class Worker:
                 ok, err = self._reanalyze(job, log)
                 self.accounts.finish_job(job["id"], ok, error=err)
                 return
-            rc, out = self._run(self.command(job), log)
+            n = max(1, len(job["params"].get("videos") or []))
+            rc, out = self._run(self.command(job), log, timeout_s=n * self.timeout_s)
             out = self.clean(out)
             m = RESULT_RE.search(out)
             sdir = Path(m.group(1)).name if m else None
             if rc == 0 and sdir:
-                self.accounts.finish_job(job["id"], True, session_dir=sdir)
+                notes = ". ".join(NOTE_RE.findall(out))
+                self.accounts.finish_job(job["id"], True, session_dir=sdir, error=notes[:500] or None)
             else:
                 self.accounts.finish_job(job["id"], False, session_dir=sdir,
                                          error=_last_error(out) or f"El análisis terminó con código {rc}")
@@ -118,14 +131,15 @@ class Worker:
                 return False, _last_error(out) or f"El reanálisis de {d.name} terminó con código {rc}"
         return True, None
 
-    def _run(self, cmd: list[str], log: Path, append: bool = False) -> tuple[int, str]:
+    def _run(self, cmd: list[str], log: Path, append: bool = False,
+             timeout_s: int | None = None) -> tuple[int, str]:
         env = dict(os.environ, PYTHONUNBUFFERED="1")
         with open(log, "a" if append else "w", encoding="utf-8") as f:
             f.write("$ shotlab " + " ".join(_display(cmd[3:])) + "\n")
             f.flush()
             try:
                 proc = subprocess.run(cmd, cwd=self.work_dir, stdout=f, stderr=subprocess.STDOUT, env=env,
-                                      timeout=self.timeout_s, check=False)
+                                      timeout=timeout_s or self.timeout_s, check=False)
                 rc = proc.returncode
             except subprocess.TimeoutExpired:
                 f.write("\nTiempo máximo agotado: análisis cancelado.\n")

@@ -220,7 +220,11 @@ button.danger { color: #b42318; }
 button.danger:hover { border-color: #b42318; }
 button:disabled { opacity: .55; cursor: not-allowed; }
 .ok-msg { color: var(--good); font-size: .9rem; margin: .4rem 0; }
-.uploads { margin: 0; padding-left: 1.2rem; font-size: .85rem; color: var(--muted); }
+.videos { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+.videos:empty { display: none; }
+.videos li { display: flex; flex-wrap: wrap; gap: .4rem .7rem; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: .5rem .6rem; }
+.videos .vname { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
 progress { vertical-align: middle; width: 160px; }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .4rem 0 .8rem; }
 .jobs { list-style: none; padding: 0; margin: 0; display: grid; gap: .6rem; }

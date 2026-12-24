@@ -54,6 +54,43 @@ def test_audio_offset_recovers_shift(tmp_path, offset):
     assert r.window == "palmada"
 
 
+def _whistle(dur=0.6, f=3100.0, trill=35.0):
+    """Silbato: tono agudo con trino (la bola interior), con ataque rápido y nivel sostenido."""
+    t = np.arange(int(dur * SR)) / SR
+    env = np.minimum(1, t / 0.01) * np.minimum(1, (dur - t) / 0.05)
+    return env * np.sin(2 * np.pi * f * t + 6 * np.sin(2 * np.pi * trill * t)) \
+        * (0.75 + 0.25 * np.sin(2 * np.pi * trill * t))
+
+
+def _whistle_audio(path, at, gain, noise, seed, sound=None):
+    rng = np.random.default_rng(seed)
+    x = rng.normal(0, noise, int(25 * SR))
+    w = gain * (_whistle() if sound is None else sound)
+    i = int(at * SR)
+    x[i:i + w.size] += w
+    wavfile.write(str(path), SR, (np.clip(x, -1, 1) * 32000).astype(np.int16))
+
+
+def test_different_sounds_are_not_synced(tmp_path):
+    """Un pitido distinto en cada vídeo: mejor no sincronizar que inventarse un desfase."""
+    a, b = tmp_path / "a.wav", tmp_path / "b.wav"
+    _whistle_audio(a, 10.0, 0.7, 0.01, 1)
+    _whistle_audio(b, 6.0, 0.4, 0.02, 2, _whistle(f=2300.0, trill=22.0))
+    assert audio_offset(a, b, SyncConfig()).confidence < 1.5
+
+
+@pytest.mark.parametrize("offset", [3.217, -7.904])
+def test_audio_offset_with_whistle(tmp_path, offset):
+    """Un solo toque de silbato, sin palmada, con otro nivel y otro ruido en cada cámara."""
+    a, b = tmp_path / "a.wav", tmp_path / "b.wav"
+    _whistle_audio(a, 10.0, 0.7, 0.01, 1)
+    _whistle_audio(b, 10.0 - offset, 0.15, 0.02, 2)
+    r = audio_offset(a, b, SyncConfig())
+    assert r.window == "sostenido" and r.similarity >= 0.85
+    assert r.confidence >= 1.5
+    assert r.offset_s == pytest.approx(offset, abs=0.01)
+
+
 def test_audio_without_shared_events_has_low_confidence(tmp_path):
     a, b = tmp_path / "a.wav", tmp_path / "b.wav"
     make_audio(a, [], seed=1)
@@ -140,7 +177,31 @@ def test_create_group_end_to_end(tmp_path):
 
     from shotlab.storage import connect, sync as db_sync
 
-    assert db_sync(tmp_path / "s.db", root)["importadas"] == 2  # el grupo no cuenta como sesión
-    with connect(tmp_path / "s.db") as con:
-        r = con.execute("SELECT sync_group, sync_offset_s FROM sessions WHERE session_dir='leo_front'").fetchone()
-        assert r["sync_group"] == g.name and r["sync_offset_s"] == pytest.approx(off - 0.03, abs=0.003)
+    # En el historial cuenta el grupo, una sola vez: ni una sesión ni unos tiros por cámara
+    for rebuild in (False, True):
+        if rebuild:
+            assert db_sync(tmp_path / "s.db", root)["importadas"] == 1
+        with connect(tmp_path / "s.db") as con:
+            assert [r["session_dir"] for r in con.execute("SELECT session_dir FROM sessions")] == [g.name]
+            assert con.execute("SELECT COUNT(*) FROM shots").fetchone()[0] == 3
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="requiere FFmpeg")
+def test_group_that_cannot_be_synced(tmp_path):
+    """Sin sonido ni tiros en común: se dice, y no hay vídeo combinado ni tiros emparejados a ojo."""
+    root = tmp_path / "out"
+    side = _fake_session(root, "leo_side", "lateral", "side", [3.0], [], 1, elbow=171.0)
+    back = _fake_session(root, "leo_back", "trasera", "back", [3.1], [], 2, elbow=150.0)
+    cfg = Config()
+    cfg.storage.db_path = str(tmp_path / "s.db")
+    g = create_group([side, back], cfg)
+    ses = json.loads((g / "session.json").read_text())
+    cam = json.loads((g / "sync.json").read_text())["cameras"][1]
+    assert ses["synced"] is False and ses["counts"] is False
+    assert cam["synced"] is False and cam["release_pairs"] == [] and cam["warnings"]
+    assert not (g / "combined.mp4").exists()
+
+    from shotlab.storage import connect
+
+    with connect(tmp_path / "s.db") as con:  # cada cámara cuenta por separado
+        assert {r["session_dir"] for r in con.execute("SELECT session_dir FROM sessions")} == {"leo_side", "leo_back"}

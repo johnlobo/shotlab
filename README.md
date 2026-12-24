@@ -43,7 +43,7 @@ python -m shotlab analyze data/videos/IMG_1234.MOV --player Ana --out data/out
 | Opción | Por defecto | Qué hace |
 |---|---|---|
 | `--hand auto\|left\|right` | `auto` | Mano de tiro. Si la detección automática sale dudosa, el análisis lo avisa. |
-| `--view side\|front` | `side` | Vista de la cámara. Los ángulos 2D solo son fiables en vista lateral. |
+| `--view side\|front\|back` | `side` | Vista de la cámara: lateral, frontal o trasera. Los ángulos 2D solo son fiables en vista lateral. |
 | `--height-cm 152` | — | Estatura del jugador **el día de la grabación**. Se guarda con la sesión y añade la altura del release en cm (aproximada). |
 | `--pose-fps 60` | 60 | Fps a los que se calcula la pose en todo el vídeo. Después, el release de cada tiro se recalcula a fps completo (120 o 240). |
 | `--camera cam1` | `cam1` | Identificador de la cámara (para varias cámaras en la fase 3). |
@@ -182,13 +182,20 @@ python -m shotlab sync data/out/<sesión_lateral> data/out/<sesión_frontal>
   - Primero se busca en los primeros 20 s y, si la confianza es baja, en el audio completo.
   - Con audio real de exterior recupera el desfase con 1 ms de error.
   - El desfase máximo es `sync.max_lag_s` (30 s). Si empezaste a grabar con más diferencia, súbelo con `--set sync.max_lag_s=60`.
+- **Silbato**: un silbato no es un sonido seco y su trino confunde a la correlación anterior. Si esta no es
+  fiable, se alinea por la entrada de los sonidos sostenidos y se comprueba con el espectro que sea el mismo
+  sonido en las dos cámaras (`sync.min_similarity`). Está calibrado con audio sintético: falta validarlo con
+  grabaciones reales.
+- **Si no se puede sincronizar** (ni sonido ni tiros en común), esa cámara queda marcada como «sin
+  sincronizar» y no entra en el informe ni en el vídeo combinados.
 - **Ajuste fino con los releases**: se emparejan los tiros de las dos cámaras y se corrige con la mediana de las diferencias de release, hasta 120 ms. Así se absorbe el retraso entre audio y vídeo de cada móvil. Si no hay audio útil, se sincroniza solo con los releases.
 - **Grupo**: carpeta `data/out/<jugador>_<fecha>_multi-Ncam/` con:
   - `sync.json`: desfases, método, confianza y tiros emparejados. El convenio es `t_referencia = t_cámara + offset_s`.
   - `report.json`: informe combinado, en el que **cada métrica sale de la cámara que mejor la ve** (ángulos de la lateral; acierto de la que ve el aro; se guarda en `metrics_source`).
   - `combined.mp4`: las cámaras sincronizadas lado a lado si son verticales, o una encima de otra si son horizontales.
 - **Visor**: el grupo aparece como «N cámaras sincronizadas», con enlaces a la sesión de cada cámara.
-- **Base de datos**: guarda en cada cámara su grupo y su desfase. El grupo no cuenta como sesión aparte, para no duplicar tiros.
+- **Base de datos**: el grupo cuenta como una sola sesión y sus cámaras no, para no duplicar tiros. Si no se
+  pudo sincronizar, cada cámara cuenta por separado.
 
 ## Fase 5: qué trabajar
 
@@ -350,10 +357,14 @@ python -m shotlab serve --dir data/out --port 8090 --write     # o SHOTLAB_WRITE
 
 Con `--write` el visor deja de ser solo de lectura y añade:
 
-- **Nueva sesión** (`#/new`): eliges o creas un jugador, con su estatura de ese día y su mano, la vista
-  (lateral o frontal), el nombre de la cámara y si se parte en un clip por tiro. Después subes uno o
-  varios vídeos, y cada vídeo es una sesión. La subida va en streaming, con barra de progreso, un
-  tamaño máximo (`SHOTLAB_MAX_UPLOAD_MB`, 4096 por defecto) y solo extensiones de vídeo.
+- **Nueva sesión** (`#/new`): eliges o creas un jugador, con su estatura de ese día y su mano, y añades
+  uno o varios vídeos (hasta 4), indicando en cada uno si es **lateral, frontal o trasero**. La subida va
+  en streaming, con barra de progreso, un tamaño máximo (`SHOTLAB_MAX_UPLOAD_MB`, 4096 por defecto) y solo
+  extensiones de vídeo. Un vídeo subido que no llega a formar sesión se borra pasado un día.
+  - **Un vídeo**: se analiza solo y, si quieres, se parte en un clip por tiro.
+  - **Varios vídeos**: son cámaras que grabaron a la vez. Se analizan y se **sincronizan por el sonido**
+    (ver la fase 3) en una sola sesión, con el informe y el vídeo combinados. No se cortan clips. Si no
+    hay un sonido común claro se avisa, y no se genera el vídeo combinado.
 - **Análisis** (`#/jobs`): una cola que analiza los vídeos de uno en uno, en un proceso aparte
   (`python -m shotlab analyze`), con el estado y el registro en vivo. Sobrevive a reinicios: los
   trabajos a medias vuelven a la cola.

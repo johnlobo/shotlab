@@ -263,7 +263,8 @@ def estimate_view(df: pd.DataFrame, cfg: MetricsConfig, mask: np.ndarray | None 
     if yaw >= cfg.side_min_yaw_deg:
         view = "side"
     elif yaw <= cfg.front_max_yaw_deg:
-        view = "front"
+        # Por la anchura de hombros no se distingue el pecho de la espalda: manda la vista declarada
+        view = "back" if cfg.view == "back" else "front"
     else:
         view = "diagonal"
     return {"view": view, "yaw_deg": round(yaw, 1), "shoulder_torso": round(ratio, 3)}

@@ -180,7 +180,7 @@ def observations(analysis: dict, shots: list[dict], included: list[dict], consis
     """Frases de resumen, de más a menos importante. level: bad | warn | ok | info."""
     rc = cfg.reference
     out: list[dict[str, str]] = []
-    names = {"side": "lateral", "diagonal": "diagonal", "front": "frontal"}
+    names = {"side": "lateral", "diagonal": "diagonal", "front": "frontal", "back": "trasera"}
 
     bk = analysis.get("baskets") or []
     if bk:
@@ -217,9 +217,10 @@ def observations(analysis: dict, shots: list[dict], included: list[dict], consis
 
     ve = analysis.get("view_estimate") or {}
     if ve.get("view") and ve["view"] != "side":
+        yaw = (f" (jugador girado ~{ve['yaw_deg']:.0f}° respecto a la cámara)"
+               if ve.get("yaw_deg") is not None else "")
         out.append({"level": "warn", "text":
-                    f"Vídeo en vista {names.get(ve['view'], ve['view'])} (jugador girado ~{ve.get('yaw_deg', 0):.0f}° "
-                    f"respecto a la cámara). Para medir bien codo y rodillas, graba de lado (90°)."})
+                    f"Vídeo en vista {names.get(ve['view'], ve['view'])}{yaw}. Para medir bien codo y rodillas, graba de lado (90°)."})
     fps = (analysis.get("session") or {}).get("fps")
     if fps and fps < cfg.video.min_reliable_fps:
         out.append({"level": "warn", "text":

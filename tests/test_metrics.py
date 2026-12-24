@@ -111,6 +111,17 @@ def test_view_estimate(half_width, view):
     assert estimate_view(sm, Config().metrics)["view"] == view
 
 
+def test_back_view_is_taken_from_the_declared_one():
+    from shotlab.metrics import estimate_view
+
+    cfg = Config().metrics
+    cfg.view = "back"
+    for half_width, view in ((0.38, "back"), (0.08, "side")):  # si se ve de lado, se sigue avisando
+        df, _ = synthetic_shots(fps=60, shoulder_half_width=half_width)
+        sm, _ = smooth_keypoints(df, 60, Config().signals)
+        assert estimate_view(sm, cfg)["view"] == view
+
+
 def test_foreshortened_elbow_is_omitted_but_release_kept():
     from shotlab.phases import detect_shots
     from shotlab.metrics import shot_metrics

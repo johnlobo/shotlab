@@ -26,6 +26,7 @@ class Hand(str, Enum):
 class View(str, Enum):
     side = "side"
     front = "front"
+    back = "back"
 
 
 def parse_made(text: Optional[str]) -> Optional[str]:
@@ -194,7 +195,7 @@ def analyze_multi(
     player: str = typer.Option(..., "--player", "-p"),
     out: Path = typer.Option(Path("data/out"), "--out", "-o"),
     camera: list[str] = typer.Option([], "--camera", help="Nombre de cada cámara, en orden (p. ej. lateral, frontal)."),
-    view: list[View] = typer.Option([], "--view", help="Vista de cada cámara, en orden (side o front)."),
+    view: list[View] = typer.Option([], "--view", help="Vista de cada cámara, en orden (side, front o back)."),
     hand: Hand = typer.Option(Hand.auto),
     height_cm: Optional[float] = typer.Option(None),
     hoop: list[str] = typer.Option([], "--hoop", help="Aro de cada cámara, en orden ('-' si no se ve)."),
@@ -202,8 +203,14 @@ def analyze_multi(
     config_file: Optional[Path] = typer.Option(None, "--config", exists=True),
     overrides: list[str] = typer.Option([], "--set"),
 ) -> None:
-    """Analiza los vídeos de varias cámaras (cada uno en 2D por separado) y los sincroniza en un grupo."""
-    from shotlab.pipeline import run_analysis
+    """Analiza los vídeos de varias cámaras (cada uno en 2D por separado) y los sincroniza en un grupo.
+
+    No corta clips por tiro: cada cámara tendría los suyos y los tiros se repetirían. Si falla el
+    análisis de una cámara, sigue con las demás.
+    """
+    import json as _json
+
+    from shotlab.pipeline import AnalysisError, run_analysis
     from shotlab.sync import create_group
 
     n = len(videos)
@@ -219,9 +226,21 @@ def analyze_multi(
         cfg = build_config(
             config_file, overrides, metrics__hand=hand.value, metrics__height_cm=height_cm,
             metrics__view=(view[i].value if view else None),
-            ball__hoop=None if h in (None, "-", "") else parse_hoop(h),
+            ball__hoop=None if h in (None, "-", "") else parse_hoop(h), clips__enabled=False,
         )
-        dirs.append(run_analysis(video=v, player=player, out_root=out, cfg=cfg, camera=cams[i]))
+        try:
+            dirs.append(run_analysis(video=v, player=player, out_root=out, cfg=cfg, camera=cams[i]))
+        except (AnalysisError, RuntimeError, ValueError) as e:
+            typer.echo(f"⚠ No se pudo analizar la cámara {cams[i]}: {e}")
+    if not dirs:
+        typer.echo("Error: no se pudo analizar ningún vídeo")
+        raise typer.Exit(1)
+    if len(dirs) == 1:
+        typer.echo("⚠ Solo queda una cámara: no hay nada que sincronizar")
+        typer.echo(f"\nResultados en: {dirs[0]}")
+        return
+    # La referencia es el primer vídeo, salvo que en él no se haya visto ningún tiro
+    dirs.sort(key=lambda d: not _json.loads((d / "session.json").read_text(encoding="utf-8")).get("n_shots"))
     typer.echo("\n===== Sincronización")
     gdir = create_group(dirs, build_config(config_file, overrides), name=name)
     typer.echo(f"\nGrupo en: {gdir}")

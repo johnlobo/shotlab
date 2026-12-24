@@ -223,7 +223,7 @@ def analyze_keypoints(
         s.view_estimate = estimate_view(smooth, cfg.metrics, m)
     view_est = estimate_view(smooth, cfg.metrics, shot_mask if shot_mask.any() else None)
     if view_est["view"] and view_est["view"] != cfg.metrics.view:
-        names = {"side": "lateral", "diagonal": "diagonal", "front": "frontal"}
+        names = {"side": "lateral", "diagonal": "diagonal", "front": "frontal", "back": "trasera"}
         warnings.append(
             f"La vista parece {names[view_est['view']]} (jugador girado ~{view_est['yaw_deg']:.0f}° respecto a "
             f"la cámara; lateral = 90°), no {names.get(cfg.metrics.view, cfg.metrics.view)}. Los ángulos de codo y "
@@ -300,10 +300,10 @@ def analyze_keypoints(
     report = write_report(sdir, analysis, ang, cfg, write_json)
     print_observations(report)
     if cfg.storage.enabled:
-        from shotlab.storage import save_session_dir
+        from shotlab.storage import is_group, save_session_dir
 
         try:
-            if not json.loads((sdir / "session.json").read_text(encoding="utf-8")).get("clips"):
+            if not is_group({"session": json.loads((sdir / "session.json").read_text(encoding="utf-8"))}):
                 save_session_dir(cfg.storage.db_path, sdir)
         except Exception as e:  # la base de datos es un volcado: no debe perder el análisis
             say(f"  ⚠ No se pudo guardar en {cfg.storage.db_path}: {e} (se puede rehacer con 'db sync')")

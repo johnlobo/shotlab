@@ -38,19 +38,27 @@ Análisis de la mecánica de tiro en baloncesto a partir de vídeo del móvil. U
    - una cola que analiza de uno en uno con el CLI en un subproceso (`shotlab/web/worker.py`);
    - reprocesar, borrar y gestionar usuarios.
 
-   El código está en `shotlab/web/accounts.py`, `worker.py` y `static/studio.js`. Las varias cámaras
-   siguen solo por CLI.
+   El código está en `shotlab/web/accounts.py`, `worker.py` y `static/studio.js`.
 
-Estado a 2026-12-19:
-- v0.6.0 desplegada y funcionando en modo escritura.
+8. Varias cámaras desde la web: una sesión admite hasta 4 vídeos, cada uno lateral, frontal o trasero.
+   - Primero se sube cada vídeo (`POST /api/uploads`, deja un `pending.json`) y luego `POST /api/sessions`
+     crea un único trabajo, que ejecuta `analyze-multi`.
+   - Sincronización por audio: palmada y, si falla, silbato (`sync.sustained_offset`, con comprobación
+     espectral). Sin sonido ni tiros en común, el grupo queda con `synced: false` y sin vídeo combinado.
+   - En `shotlab.db` cuenta el grupo y no sus cámaras (`storage.is_group`).
+   - Reprocesar un grupo desde la web: pendiente.
+
+Estado a 2026-12-24:
+- v0.7.0 publicada el 2026-12-24 (varias cámaras por sesión), en modo escritura.
 - Hay 1 cuenta de administrador en `web.db`.
-- Todavía no se ha subido ningún vídeo desde la web: la cola está vacía, no hay `data/uploads` y ningún
-  jugador tiene dueño. Los jugadores creados con el CLI solo los ve el admin hasta que les asigne dueño
-  en «Usuarios».
+- Los análisis desde la web fallaban en la v0.6.0: a la imagen le faltaban `libegl1` y `libgles2`, que
+  MediaPipe necesita (detectado el 2026-12-24 con la primera subida real; corregido en el Dockerfile).
+- Los jugadores creados con el CLI solo los ve el admin hasta que les asigne dueño en «Usuarios».
 
 Pendiente:
 - Validar las fases 2, 3 y 5 con vídeo lateral con trípode (ver README).
 - Confirmar las 7 canastas detectadas en el vídeo de 6 tiros (las de 55,7 s y 67,1 s son dudosas).
+- Validar la sincronización por palmada y por silbato con dos móviles de verdad.
 - Primera subida real desde el móvil: comprobar el tamaño, el tiempo de análisis y la memoria (3 GB) en
   el contenedor.
 
@@ -81,7 +89,7 @@ Pendiente:
 - CI (`.github/workflows/ci.yml`): pytest en cada push/PR a `main`.
 - Release (`release.yml`): al publicar una release de GitHub construye la imagen y la despliega con
   `deploy-app shotlab` por SSH. Publica con `gh release create vX.Y.Z --generate-notes` (lo hace el usuario
-  o una sesión con GitHub). Versión actual: v0.6.0 (desplegada el 2026-12-11).
+  o una sesión con GitHub). Versión actual: v0.7.0 (2026-12-24).
 - Si falla el pull por red, repetir en vps1: `cd ~/docker/shotlab && docker compose pull && docker compose up -d` (o relanzar el job: `gh run rerun <id> --failed`).
 - Archivos de servidor en el repo: `deploy/compose.yml` y `deploy/Caddyfile.snippet`.
 

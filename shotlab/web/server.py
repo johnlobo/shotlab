@@ -38,6 +38,9 @@ JSON_FILES = ("report.json", "analysis.json", "session.json", "sync.json")
 MEDIA_TYPES = {".mp4": "video/mp4", ".png": "image/png", ".json": "application/json"}
 COOKIE = "shotlab_session"
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".avi", ".mkv", ".3gp")
+UPLOAD_ID = re.compile(r"^[0-9a-f]{32}$")
+VIEW_CAMERA = {"side": "lateral", "front": "frontal", "back": "trasera"}
+MAX_CAMERAS = 4
 STATIC_FILES = {"app.js": "text/javascript", "studio.js": "text/javascript", "charts.js": "text/javascript", "app.css": "text/css"}
 
 SECURITY_HEADERS = {
@@ -224,7 +227,7 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
         if u is None:
             return JSONResponse({"write": True, "logged_in": False, "has_users": accounts.has_users()})
         return JSONResponse({"username": u["username"], "role": u["role"], "write": True, "logged_in": True,
-                             "max_upload_mb": max_upload_mb})
+                             "max_upload_mb": max_upload_mb, "max_cameras": MAX_CAMERAS})
 
     @app.get("/api/sessions")
     def sessions(u: dict[str, Any] = Depends(identity)) -> JSONResponse:
@@ -249,6 +252,7 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
                     "has_overlay": has_file(d, "overlay.mp4") or has_file(d, "combined.mp4"),
                     "type": s.get("type", "single"),
                     "n_cameras": len(s.get("sessions") or []) or 1,
+                    "synced": s.get("synced"),
                     "group": (s.get("sync") or {}).get("group"),
                     "parent": s.get("parent"),
                     "n_clips": len(s.get("clips") or []),
@@ -405,14 +409,15 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
 
     if write:
         _write_routes(app, root, db, uploads, accounts, worker, identity, same_origin, can_see, require_admin,
-                      visible_dir, session_player, max_upload_mb, check_auth, basic, cookie_secure)
+                      visible_dir, session_player, max_upload_mb, check_auth, basic, cookie_secure, read_json)
     return app
 
 
 def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origin, can_see, require_admin,
-                  visible_dir, session_player, max_upload_mb, check_auth, basic, cookie_secure) -> None:
+                  visible_dir, session_player, max_upload_mb, check_auth, basic, cookie_secure, read_json) -> None:
     """Rutas del modo escritura (--write): jugadores, subida de vídeos, trabajos, borrado y usuarios."""
     import shutil
+    import time
     import uuid
 
     from shotlab.web.accounts import clean_name
@@ -499,20 +504,23 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
             fields["owner"] = d["owner"] or None
         return JSONResponse(accounts.update_player(name, **fields))
 
-    # ---- subida de vídeos: un vídeo por petición, en streaming ----
+    # ---- nueva sesión: primero se sube cada vídeo (en streaming) y después se crea la sesión ----
+    #
+    # Un vídeo subido y aún sin sesión lleva al lado un `pending.json` con su dueño. Crear la sesión
+    # lo consume; los que nadie usa se borran pasado un día.
+
+    def pending_uploads_cleanup(max_age_s: float = 24 * 3600) -> None:
+        if not uploads.is_dir():
+            return
+        for meta in uploads.glob("*/pending.json"):
+            try:
+                if UPLOAD_ID.match(meta.parent.name) and time.time() - meta.stat().st_mtime > max_age_s:
+                    shutil.rmtree(meta.parent, ignore_errors=True)
+            except OSError:
+                continue
 
     @app.post("/api/uploads", dependencies=guard)
-    async def upload(request: Request, player: str, filename: str, view: str = "side", hand: str = "auto",
-                     height_cm: str = "", camera: str = "cam1", clips: str = "1",
-                     u: dict[str, Any] = Depends(identity)) -> JSONResponse:
-        p = own_player(u, player)
-        if view not in ("side", "front"):
-            raise bad("Vista no válida")
-        if hand not in ("auto", "right", "left"):
-            raise bad("Mano no válida")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,20}", camera):
-            raise bad("Nombre de cámara no válido (letras, números, - y _)")
-        h = opt_height(height_cm) or p.get("height_cm")
+    async def upload(request: Request, filename: str, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
         base = Path(filename).name
         ext = Path(base).suffix.lower()
         if ext not in VIDEO_EXTS:
@@ -522,6 +530,7 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > limit:
             raise bad(f"El vídeo supera el máximo de {max_upload_mb} MB", 413)
+        pending_uploads_cleanup()
         folder = uploads / uuid.uuid4().hex
         folder.mkdir(parents=True)
         dest = folder / f"{stem}{ext}"
@@ -535,15 +544,61 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
                     f.write(chunk)
             if size == 0:
                 raise bad("El vídeo está vacío")
+            (folder / "pending.json").write_text(json.dumps(
+                {"owner": u["username"], "file": dest.name, "name": base[:120]}), encoding="utf-8")
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             raise
-        params = {"view": view, "hand": hand if hand != "auto" else (p.get("hand") or "auto"),
-                  "height_cm": h, "camera": camera, "no_clips": clips == "0"}
-        jid = accounts.add_job(u["username"], "analyze", p["name"], params, video_path=str(dest),
-                               video_name=base[:120])
+        return JSONResponse({"upload": folder.name, "size": size}, status_code=201)
+
+    def pending_upload(uid: Any, u: dict[str, Any]) -> dict[str, Any]:
+        gone = bad("Falta alguno de los vídeos: vuelve a subirlo", 410)
+        if not isinstance(uid, str) or not UPLOAD_ID.match(uid):
+            raise gone
+        try:
+            meta = json.loads((uploads / uid / "pending.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise gone from None
+        if meta["owner"] != u["username"]:
+            raise gone
+        return meta
+
+    @app.post("/api/sessions", dependencies=guard)
+    async def create_session(request: Request, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        """Una sesión con uno o varios vídeos ya subidos. Varios = cámaras que grabaron a la vez."""
+        d = await body_json(request)
+        p = own_player(u, str(d.get("player") or ""))
+        hand = d.get("hand") or "auto"
+        if hand not in ("auto", "right", "left"):
+            raise bad("Mano no válida")
+        h = opt_height(d.get("height_cm")) or p.get("height_cm")
+        items = d.get("videos")
+        if not isinstance(items, list) or not items or not all(isinstance(v, dict) for v in items):
+            raise bad("Elige al menos un vídeo")
+        if len(items) > MAX_CAMERAS:
+            raise bad(f"Como máximo {MAX_CAMERAS} vídeos por sesión")
+        if any(v.get("view") not in VIEW_CAMERA for v in items):
+            raise bad("Indica si cada vídeo es lateral, frontal o trasero")
+        if len({str(v.get("upload")) for v in items}) != len(items):
+            raise bad("Hay un vídeo repetido")
+        metas = [(v, pending_upload(v.get("upload"), u)) for v in items]
+        # La lateral va primero: es la referencia de la sincronización y la que mejor mide el tiro
+        metas.sort(key=lambda vm: vm[0]["view"] != "side")
+        videos, seen = [], {}
+        for v, meta in metas:
+            cam = VIEW_CAMERA[v["view"]]
+            seen[cam] = seen.get(cam, 0) + 1
+            videos.append({"path": str(uploads / v["upload"] / meta["file"]), "name": meta["name"],
+                           "view": v["view"], "camera": cam if seen[cam] == 1 else f"{cam}{seen[cam]}"})
+        params = {"view": videos[0]["view"], "hand": hand if hand != "auto" else (p.get("hand") or "auto"),
+                  "height_cm": h, "camera": videos[0]["camera"], "no_clips": not d.get("clips", True),
+                  "videos": videos}
+        for v in items:
+            (uploads / v["upload"] / "pending.json").unlink()
+        jid = accounts.add_job(u["username"], "analyze", p["name"], params, video_path=videos[0]["path"],
+                               video_name=" + ".join(v["name"] for v in videos)[:300])
         worker.notify()
-        return JSONResponse({"job": jid, "size": size}, status_code=201)
+        return JSONResponse({"job": jid}, status_code=201)
 
     # ---- trabajos ----
 
@@ -552,6 +607,8 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
                                  "created_at", "started_at", "finished_at")}
         out["params"] = {k: v for k, v in j["params"].items() if k in ("view", "hand", "height_cm", "camera",
                                                                           "no_clips")}
+        out["params"]["videos"] = [{k: v[k] for k in ("name", "view", "camera")}
+                                   for v in j["params"].get("videos") or []]
         out["session_available"] = bool(j["session_dir"] and SAFE_NAME.match(j["session_dir"])
                                         and (root / j["session_dir"] / "session.json").is_file())
         if log:
@@ -583,7 +640,10 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
     def reprocess(sid: str, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
         d, ses = editable(sid, u)
         if ses.get("type") == "multi":
-            raise bad("Los grupos de varias cámaras se reprocesan desde el CLI")
+            raise bad("Las sesiones de varias cámaras todavía no se pueden reprocesar desde la web")
+        group = (ses.get("sync") or {}).get("group")
+        if group and (root / str(group)).is_dir():
+            raise bad("Este vídeo forma parte de una sesión de varias cámaras: no se reprocesa por separado")
         if ses.get("parent"):
             raise bad("Este clip se reprocesa con el vídeo completo al que pertenece")
         if not (d / "keypoints_raw.parquet").is_file():
@@ -601,9 +661,18 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
         d, ses = editable(sid, u)
         if ses.get("parent"):
             raise bad("Este clip forma parte de un vídeo completo: borra el vídeo completo")
+        group = (ses.get("sync") or {}).get("group")
+        if group and (root / str(group)).is_dir():
+            raise bad("Este vídeo forma parte de una sesión de varias cámaras: borra la sesión completa")
+        names = [sid]
         if ses.get("type") == "multi":
-            raise bad("Los grupos de varias cámaras se borran desde el CLI")
-        names = [sid] + [c for c in ses.get("clips") or [] if isinstance(c, str) and SAFE_NAME.match(c)]
+            # Solo las cámaras que de verdad son de este grupo
+            for c in ses.get("sessions") or []:
+                cam = read_json(root / c, "session.json") if isinstance(c, str) and SAFE_NAME.match(c) else None
+                if cam and (cam.get("sync") or {}).get("group") == sid:
+                    names += [c, *(cam.get("clips") or [])]
+        names += ses.get("clips") or []
+        names = [n for n in names if isinstance(n, str) and SAFE_NAME.match(n)]
         cur = accounts.job(worker.current) if worker.current else None
         if any(accounts.has_pending(n) for n in names) or (
                 cur and cur["kind"] == "analyze" and (cur["player"] or "").lower() == (ses.get("player") or "").lower()):
@@ -616,18 +685,15 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
                 removed.append(n)
             if db.is_file():
                 delete_session(db, n)
-        # El vídeo subido (si vino de la web) también se borra
+        # Los vídeos subidos (si vinieron de la web) también se borran
         for j in accounts.jobs_for_session(sid):
-            vp = j.get("video_path")
-            if vp:
+            for vp in {j.get("video_path"), *(v["path"] for v in j["params"].get("videos") or [])} - {None}:
                 folder = Path(vp).parent
                 if folder.parent.resolve() == uploads.resolve() and folder.is_dir() and not folder.is_symlink():
                     shutil.rmtree(folder, ignore_errors=True)
         return JSONResponse({"deleted": removed})
 
     # ---- inicio de sesión ----
-
-    import time
 
     failures: dict[str, list[float]] = {}
 

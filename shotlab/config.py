@@ -85,7 +85,8 @@ class MetricsConfig:
     hand: str = "auto"
     """auto, left o right."""
     view: str = "side"
-    """side (lateral) o front (frontal). Los ángulos 2D solo son fiables en lateral."""
+    """side (lateral), front (frontal) o back (trasera, detrás del tirador). Los ángulos 2D solo son
+    fiables en lateral."""
     height_cm: float | None = None
     """Altura del jugador en la fecha de la sesión. Opcional: solo añade valores aproximados en cm."""
     scale_window_s: float = 1.0
@@ -259,6 +260,15 @@ class SyncConfig:
     peak_exclusion_s: float = 0.05
     min_confidence: float = 1.5
     """Pico de correlación / segundo pico mínimo para fiarse del audio."""
+    slow_rate: float = 200.0
+    """Muestras/s de la envolvente lenta, para sonidos sostenidos (silbato, grito, bocina)."""
+    slow_window_s: float = 0.08
+    """Ventana de la envolvente lenta: más larga que el trino de un silbato (20-45 Hz)."""
+    slow_peak_exclusion_s: float = 0.25
+    min_similarity: float = 0.85
+    """Parecido espectral mínimo (0-1) del sonido alineado en las dos cámaras. La envolvente lenta
+    alinea cualquier par de ruidos fuertes; esto comprueba que sean el mismo. Calibrado con audio
+    sintético: mismo silbato >= 0,93; silbatos distintos <= 0,78."""
     refine_with_releases: bool = True
     release_tolerance_s: float = 0.25
     min_release_pairs: int = 2

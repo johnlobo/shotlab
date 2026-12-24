@@ -97,7 +97,7 @@ async function api(method, url, body) {
   });
   let data = null;
   try { data = await r.json(); } catch (e) { /* sin cuerpo */ }
-  if (!r.ok) throw new Error((data && data.detail) || `${r.status} ${r.statusText}`);
+  if (!r.ok) throw Object.assign(new Error((data && data.detail) || `${r.status} ${r.statusText}`), { status: r.status });
   return data;
 }
 
@@ -159,15 +159,43 @@ async function renderNew() {
     el("div", { class: "row" }, newName, newHeight, newHand, addBtn), newMsg);
 
   // --- datos de la sesión ---
-  const view = el("select", {}, el("option", { value: "side" }, "Lateral (recomendada)"),
-    el("option", { value: "front" }, "Frontal"));
-  const camera = el("input", { type: "text", value: "cam1", maxlength: "20", pattern: "[A-Za-z0-9_-]+" });
+  // Cada vídeo lleva su vista. Si la subida falla a medias, los ya subidos no se repiten (v.upload).
+  const videos = [];
   const clips = el("input", { type: "checkbox", checked: "" });
+  const clipsRow = el("label", { class: "check" }, clips, " Separar cada tiro en un clip con su propio análisis (si hay 2 o más)");
   const files = el("input", { type: "file", accept: "video/*,.mov,.mp4,.m4v", multiple: "" });
-  const fileList = el("ul", { class: "uploads" });
+  const fileList = el("ul", { class: "videos" });
+  const syncHelp = el("p", { class: "muted small" },
+    "Con varios vídeos se entiende que las cámaras grabaron a la vez los mismos tiros. Se sincronizan por el sonido: " +
+    "da una palmada fuerte o toca el silbato una vez, cuando ya estén grabando todas. Empieza a grabar en todas con menos de " +
+    "30 segundos de diferencia. Si los grabaste en momentos distintos, crea una sesión para cada uno.");
+  let busy = false;
+  const drawVideos = () => {
+    fileList.replaceChildren(...videos.map((v) => {
+      const sel = el("select", { "aria-label": `Vista de ${v.file.name}`, disabled: busy ? "" : null },
+        el("option", { value: "" }, "¿Desde dónde?"),
+        Object.entries(VIEW_NAMES).filter(([k]) => k !== "diagonal").map(([k, n]) => el("option", { value: k }, n[0].toUpperCase() + n.slice(1))));
+      sel.value = v.view;
+      sel.addEventListener("change", () => { v.view = sel.value; });
+      const rm = el("button", { type: "button", disabled: busy ? "" : null, "aria-label": `Quitar ${v.file.name}` }, "Quitar");
+      rm.addEventListener("click", () => { videos.splice(videos.indexOf(v), 1); drawVideos(); });
+      return el("li", {},
+        el("div", { class: "vname small" }, v.file.name, el("span", { class: "muted" }, ` · ${(v.file.size / 1048576).toFixed(0)} MB`)),
+        sel, v.upload ? el("span", { class: "st st-ok" }, "✓ subido") : v.bar || rm);
+    }));
+    syncHelp.hidden = videos.length < 2;
+    clipsRow.hidden = videos.length > 1;
+    files.disabled = busy;
+  };
   files.addEventListener("change", () => {
-    fileList.replaceChildren(...[...files.files].map((f) => el("li", {}, `${f.name} · ${(f.size / 1048576).toFixed(0)} MB`)));
+    // Se acumulan: en el móvil es normal elegirlos de uno en uno
+    for (const f of files.files) {
+      if (!videos.some((v) => v.file.name === f.name && v.file.size === f.size)) videos.push({ file: f, view: "" });
+    }
+    files.value = "";
+    drawVideos();
   });
+  drawVideos();
 
   const go = el("button", { type: "submit", class: "primary" }, "Subir y analizar");
   const form = el("form", { class: "studio", novalidate: "" },
@@ -175,43 +203,48 @@ async function renderNew() {
       field("Jugador", sel), newPlayer,
       el("div", { class: "row" }, field("Estatura hoy (cm)", height, "Mejora la altura de salida. Los niños crecen: actualízala."),
         field("Mano de tiro", hand))),
-    el("fieldset", {}, el("legend", {}, "2. Grabación"),
-      el("div", { class: "row" }, field("Vista de la cámara", view), field("Cámara", camera)),
-      el("label", { class: "check" }, clips, " Separar cada tiro en un clip con su propio análisis (si hay 2 o más)"),
-      el("p", { class: "muted small" }, "Consejo: de lado, con trípode, a 60 fps o más y con el jugador entero en el plano.")),
-    el("fieldset", {}, el("legend", {}, "3. Vídeos"),
-      field("Vídeos", files, `Uno o varios; cada vídeo es una sesión. Máximo ${ME.max_upload_mb} MB por vídeo.`),
-      fileList),
+    el("fieldset", {}, el("legend", {}, "2. Vídeos de la sesión"),
+      field("Añadir vídeos", files, `Hasta ${ME.max_cameras}, uno por cámara. Máximo ${ME.max_upload_mb} MB por vídeo.`),
+      fileList, syncHelp, clipsRow,
+      el("p", { class: "muted small" }, "Consejo: con trípode, a 60 fps o más y con el jugador entero en el plano. " +
+        "La vista lateral es la que mejor mide codo y rodillas; la frontal o la trasera, la dirección del tiro.")),
     el("div", { class: "row" }, go), msg);
 
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     msg.replaceChildren();
     if (!sel.value) { msg.replaceChildren(notice("error", "Elige o crea un jugador.")); return; }
-    if (!files.files.length) { msg.replaceChildren(notice("error", "Elige al menos un vídeo.")); return; }
-    const big = [...files.files].find((f) => f.size > ME.max_upload_mb * 1048576);
-    if (big) { msg.replaceChildren(notice("error", `«${big.name}» supera ${ME.max_upload_mb} MB.`)); return; }
+    const fail = (t) => msg.replaceChildren(notice("error", t));
+    if (!videos.length) { fail("Elige al menos un vídeo."); return; }
+    if (videos.length > ME.max_cameras) { fail(`Como máximo ${ME.max_cameras} vídeos por sesión.`); return; }
+    const big = videos.find((v) => v.file.size > ME.max_upload_mb * 1048576);
+    if (big) { fail(`«${big.file.name}» supera ${ME.max_upload_mb} MB.`); return; }
+    if (videos.some((v) => !v.view)) { fail("Indica si cada vídeo es lateral, frontal o trasero."); return; }
     go.disabled = true;
-    const jobs = [];
+    busy = true;
     try {
-      for (const f of files.files) {
-        const q = new URLSearchParams({ player: sel.value, filename: f.name, view: view.value, hand: hand.value,
-          height_cm: height.value || "", camera: camera.value || "cam1", clips: clips.checked ? "1" : "0" });
-        const bar = el("progress", { max: "100", value: "0" });
-        const line = el("div", { class: "small" }, f.name + " ", bar);
-        msg.append(line);
-        const r = await uploadFile("/api/uploads?" + q, f, (p) => { bar.value = p; });
-        jobs.push(r.job);
-        line.append(" ✓");
+      for (const v of videos) {
+        if (v.upload) continue;
+        v.bar = el("progress", { max: "100", value: "0", "aria-label": `Subiendo ${v.file.name}` });
+        drawVideos();
+        v.upload = (await uploadFile("/api/uploads?" + new URLSearchParams({ filename: v.file.name }), v.file,
+          (p) => { v.bar.value = p; })).upload;
+        drawVideos();
       }
+      await api("POST", "/api/sessions", { player: sel.value, height_cm: height.value || null, hand: hand.value,
+        clips: clips.checked, videos: videos.map((v) => ({ upload: v.upload, view: v.view })) });
       location.hash = "#/jobs";
     } catch (e) {
-      msg.append(notice("error", e.message));
+      if (e.status === 410) videos.forEach((v) => { v.upload = null; });  // caducó en el servidor: se sube otra vez
+      videos.forEach((v) => { v.bar = null; });
+      busy = false;
       go.disabled = false;
+      drawVideos();
+      fail(e.message);
     }
   });
   app.replaceChildren(el("h1", {}, "Nueva sesión"),
-    el("p", { class: "muted" }, "Sube los vídeos y se analizan en el servidor de uno en uno. Puedes cerrar la página: el análisis sigue y lo verás en «Análisis»."),
+    el("p", { class: "muted" }, "Sube el vídeo de la sesión, o varios si grabaste con varias cámaras a la vez. Cuando terminen de subir puedes cerrar la página: el análisis sigue y lo verás en «Análisis»."),
     form);
 }
 
@@ -271,7 +304,9 @@ async function renderJobs() {
         el("div", { class: "muted small" }, [
           "Enviado " + fmtDate(j.created_at),
           j.finished_at ? "terminado " + fmtDate(j.finished_at) : null,
-          j.params && j.params.view ? (j.params.view === "front" ? "frontal" : "lateral") : null,
+          j.params && j.params.videos && j.params.videos.length > 1
+            ? `${j.params.videos.length} cámaras: ${j.params.videos.map((v) => v.camera).join(", ")}`
+            : j.params && j.params.view ? VIEW_NAMES[j.params.view] : null,
           j.params && j.params.height_cm ? `${fmt(j.params.height_cm, 0)} cm` : null,
         ].filter(Boolean).join(" · ")),
         j.error ? el("p", { class: "warn small" }, j.error) : null,
@@ -364,7 +399,8 @@ function sessionActions(d, id) {
   const msg = el("span", { class: "small" });
   const isClip = !!s.parent;
   const isMulti = s.type === "multi";
-  if (isMulti) return null;
+  const inGroup = !isMulti && !!(s.sync && s.sync.group);
+  if (inGroup) return null;  // se gestiona desde la sesión completa
   const busy = d.busy;
   const rep = el("button", { type: "button", disabled: busy || isClip ? "" : null,
     title: isClip ? "Se reprocesa desde el vídeo completo" : "Repite el análisis con los ajustes actuales (sin recalcular la pose)" },
@@ -378,12 +414,12 @@ function sessionActions(d, id) {
     title: isClip ? "Borra el vídeo completo para borrar sus clips" : null }, "Borrar sesión");
   del.addEventListener("click", async () => {
     const n = (s.clips || []).length;
-    const txt = `¿Borrar esta sesión${n ? ` y sus ${n} clips` : ""}, con sus vídeos y resultados? No se puede deshacer.`;
+    const txt = `¿Borrar esta sesión${isMulti ? ` y sus ${(s.sessions || []).length} cámaras` : n ? ` y sus ${n} clips` : ""}, con sus vídeos y resultados? No se puede deshacer.`;
     if (!window.confirm(txt)) return;
     del.disabled = true;
     try { await api("DELETE", `/api/sessions/${encodeURIComponent(id)}`); location.hash = "#/"; }
     catch (e) { msg.replaceChildren(notice("error", e.message)); del.disabled = false; }
   });
-  return el("div", { class: "actions" }, rep, del,
+  return el("div", { class: "actions" }, isMulti ? null : rep, del,
     busy ? el("span", { class: "muted small" }, "Hay un análisis en curso de esta sesión.") : null, msg);
 }
