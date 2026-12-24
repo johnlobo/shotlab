@@ -198,6 +198,34 @@ def detect_shots(ang: pd.DataFrame, fs: float, cfg: PhaseConfig, camera: str = "
     return shots
 
 
+def add_guided_shots(shots: list[Shot], ang: pd.DataFrame, expected: list[dict[str, float]],
+                     cfg: PhaseConfig, camera: str) -> list[Shot]:
+    """Añade los tiros que vio otra cámara y esta no (desde atrás, el cuerpo suele tapar la muñeca).
+
+    `expected`: tiempos start, load_end, release y end de cada tiro, ya en el reloj de esta cámara.
+    Se descartan los que no caben en el vídeo o coinciden con un tiro ya detectado.
+    """
+    if not len(ang):
+        return shots
+    t = ang["t"].to_numpy(float)
+    out = list(shots)
+    for e in expected:
+        if not t[0] <= e["release"] <= t[-1]:
+            continue
+        if any(abs(s.release.t - e["release"]) < cfg.min_shot_separation_s / 2 for s in shots):
+            continue
+        ev = {k: _ev(ang, int(np.argmin(np.abs(t - e[k]))), "otra_camara", t=float(np.clip(e[k], t[0], t[-1])))
+              for k in ("start", "load_end", "release", "end")}
+        m = (t >= ev["start"].t) & (t <= ev["end"].t)
+        valid = float(np.mean([np.mean(np.isfinite(ang[c].to_numpy(float)[m])) for c in ("elbow", "wrist_h", "knee")]))
+        out.append(Shot(index=0, **ev, wrist_peak=ev["release"], confidence=round(0.4 * valid, 3), camera=camera,
+                        guided=True, warnings=["esta cámara no lo detectó: los tiempos vienen de la otra cámara"]))
+    out.sort(key=lambda s: s.release.t)
+    for i, s in enumerate(out, start=1):
+        s.index = i
+    return out
+
+
 def refine_release(ang_full: pd.DataFrame, coarse_t: float, fs_full: float, cfg: PhaseConfig) -> tuple[Event, str] | None:
     """Recalcula el release con señales a fps completo en una ventana alrededor del release grueso.
 

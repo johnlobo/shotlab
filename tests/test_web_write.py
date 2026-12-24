@@ -214,6 +214,28 @@ def test_abandoned_uploads_are_removed(env):
     assert old not in left and recent in left and len(left) == 2
 
 
+def test_group_clips_and_reprocess(env):
+    client, app, root, data = env
+    ana, luis = client("ana"), client("luis")
+    ana.post("/api/players", json={"name": "Pablo"}, headers=H)
+    g = _session(root, "g1", "Pablo", type="multi", sessions=["cam_a", "cam_b"])
+    (g / "keypoints_raw.parquet").unlink()  # un grupo no tiene pose propia
+    (g / "clips").mkdir()
+    (g / "clips" / "tiro_01.mp4").write_bytes(b"x" * 50)
+    for c in ("cam_a", "cam_b"):
+        _session(root, c, "Pablo", sync={"group": "g1"})
+    assert ana.get("/media/g1/clips/tiro_01.mp4").status_code == 200
+    assert luis.get("/media/g1/clips/tiro_01.mp4").status_code == 404
+    assert ana.get("/media/g1/clips/otro.mp4").status_code == 404
+    r = ana.post("/api/sessions/g1/reprocess", headers=H)
+    assert r.status_code == 201
+    calls = []
+    w = app.state.worker
+    w._run = lambda cmd, log, append=False, timeout_s=None: (calls.append((cmd[3], Path(cmd[4]).name)), (0, ""))[1]
+    w.run_job(app.state.accounts.next_job())
+    assert calls == [("reanalyze", "cam_a"), ("reanalyze", "cam_b"), ("regroup", "g1")]
+
+
 def test_delete_group_removes_its_cameras(env):
     client, app, root, data = env
     ana = client("ana")

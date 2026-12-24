@@ -112,20 +112,24 @@ class Worker:
             self.current = None
 
     def _reanalyze(self, job: dict[str, Any], log: Path) -> tuple[bool, str | None]:
-        """Reanaliza la sesión y, si se partió en clips, cada uno de sus clips."""
+        """Reanaliza la sesión y sus clips. Si es de varias cámaras, cada cámara, y rehace el grupo."""
         import json
 
         sdir = self.results_dir / job["session_dir"]
-        dirs = [sdir]
+        dirs, multi = [sdir], False
         try:
             ses = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
-            dirs += [self.results_dir / c for c in ses.get("clips") or [] if isinstance(c, str) and "/" not in c]
+            multi = ses.get("type") == "multi"
+            if multi:
+                dirs = []
+            dirs += [self.results_dir / c for c in ses.get("sessions" if multi else "clips") or []
+                     if isinstance(c, str) and "/" not in c]
         except (OSError, ValueError):
             pass
-        for d in dirs:
-            if not d.is_dir():
-                continue
-            rc, out = self._run([self.python, "-m", "shotlab", "reanalyze", str(d)], log, append=d != sdir)
+        dirs = [d for d in dirs if d.is_dir()]
+        steps = [("reanalyze", d) for d in dirs] + ([("regroup", sdir)] if multi else [])
+        for i, (cmd, d) in enumerate(steps):
+            rc, out = self._run([self.python, "-m", "shotlab", cmd, str(d)], log, append=i > 0)
             out = self.clean(out)
             if rc != 0:
                 return False, _last_error(out) or f"El reanálisis de {d.name} terminó con código {rc}"

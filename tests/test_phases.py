@@ -111,3 +111,17 @@ def test_refine_release_at_full_fps():
     assert method == "fin_extension_codo"
     assert abs(ev.t - truth[0].release_t) <= release_tol(fps_full)
     assert ev.frame == int(np.argmin(np.abs(df["t"] - ev.t)))
+
+
+def test_guided_shots_fill_what_the_camera_missed():
+    import pandas as pd
+
+    from shotlab.phases import add_guided_shots
+
+    t = np.arange(0, 20, 1 / 30)
+    ang = pd.DataFrame({"t": t, "frame": np.arange(t.size), "elbow": 90.0, "wrist_h": np.nan, "knee": 150.0})
+    e = lambda r: {"start": r - 1, "load_end": r - 0.4, "release": r, "end": r + 0.8}  # noqa: E731
+    shots = add_guided_shots([], ang, [e(12.0), e(5.0), e(25.0)], Config().phases, "trasera")  # 25 s: fuera
+    assert [(s.index, round(s.release.t, 3), s.guided) for s in shots] == [(1, 5.0, True), (2, 12.0, True)]
+    assert all(s.confidence < Config().reference.min_shot_confidence for s in shots)  # nunca cuentan en las medias
+    assert len(add_guided_shots(shots, ang, [e(5.2)], Config().phases, "trasera")) == 2  # ya estaba

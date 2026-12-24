@@ -188,6 +188,28 @@ def sync(
     typer.echo(f"\nGrupo en: {gdir}")
 
 
+@app.command()
+def regroup(
+    group_dir: Path = typer.Argument(..., exists=True, file_okay=False, help="Carpeta de un grupo multicámara."),
+    config_file: Optional[Path] = typer.Option(None, "--config", exists=True),
+    overrides: list[str] = typer.Option([], "--set", help="seccion.campo=valor (p. ej. sync.max_lag_s=60)."),
+) -> None:
+    """Rehace en su sitio un grupo ya creado: sincronización, informe, vídeo combinado y clips."""
+    import json as _json
+
+    from shotlab.sync import create_group
+
+    ses = _json.loads((group_dir / "session.json").read_text(encoding="utf-8"))
+    if ses.get("type") != "multi":
+        raise typer.BadParameter(f"{group_dir} no es un grupo multicámara")
+    dirs = [group_dir.parent / Path(str(n)).name for n in ses.get("sessions") or []]
+    try:
+        create_group(dirs, build_config(config_file, overrides), replace=group_dir)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    typer.echo(f"\nGrupo en: {group_dir}")
+
+
 @app.command("analyze-multi")
 def analyze_multi(
     videos: list[Path] = typer.Argument(..., exists=True, dir_okay=False,
@@ -205,8 +227,8 @@ def analyze_multi(
 ) -> None:
     """Analiza los vídeos de varias cámaras (cada uno en 2D por separado) y los sincroniza en un grupo.
 
-    No corta clips por tiro: cada cámara tendría los suyos y los tiros se repetirían. Si falla el
-    análisis de una cámara, sigue con las demás.
+    Los clips por tiro se cortan del vídeo combinado, no de cada cámara: así no se repiten los tiros.
+    Si falla el análisis de una cámara, sigue con las demás.
     """
     import json as _json
 

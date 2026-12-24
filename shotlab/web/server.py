@@ -41,7 +41,8 @@ VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".avi", ".mkv", ".3gp")
 UPLOAD_ID = re.compile(r"^[0-9a-f]{32}$")
 VIEW_CAMERA = {"side": "lateral", "front": "frontal", "back": "trasera"}
 MAX_CAMERAS = 4
-STATIC_FILES = {"app.js": "text/javascript", "studio.js": "text/javascript", "charts.js": "text/javascript", "app.css": "text/css"}
+STATIC_FILES = {"app.js": "text/javascript", "studio.js": "text/javascript", "charts.js": "text/javascript", "app.css": "text/css",
+                "icon.svg": "image/svg+xml", "apple-touch-icon.png": "image/png", "favicon.ico": "image/x-icon"}
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -208,6 +209,10 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
             raise _not_found()
         return FileResponse(STATIC / name, media_type=STATIC_FILES[name])
 
+    @app.get("/favicon.ico", dependencies=[Depends(check_auth)])
+    def favicon() -> FileResponse:
+        return static("favicon.ico")
+
     def session_player(d: Path) -> str | None:
         s = read_json(d, "session.json")
         return (s or {}).get("player")
@@ -255,7 +260,7 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
                     "synced": s.get("synced"),
                     "group": (s.get("sync") or {}).get("group"),
                     "parent": s.get("parent"),
-                    "n_clips": len(s.get("clips") or []),
+                    "n_clips": len(s.get("clips") or s.get("group_clips") or []),
                     "has_report": has_file(d, "report.json"),
                 })
         items.sort(key=lambda x: x.get("recorded_at") or "", reverse=True)
@@ -407,14 +412,20 @@ def create_app(results_dir: Path, user: str | None = None, password: str | None 
         d = visible_dir(sid, u)
         return _serve(safe_file(d, "plots", name))
 
+    @app.get("/media/{sid}/clips/{name}")
+    def group_clip(sid: str, name: str, u: dict[str, Any] = Depends(identity)) -> FileResponse:
+        if not re.fullmatch(r"tiro_\d{2,3}\.mp4", name):
+            raise _not_found()
+        return _serve(safe_file(visible_dir(sid, u), "clips", name))
+
     if write:
         _write_routes(app, root, db, uploads, accounts, worker, identity, same_origin, can_see, require_admin,
-                      visible_dir, session_player, max_upload_mb, check_auth, basic, cookie_secure, read_json)
+                      visible_dir, session_player, max_upload_mb, check_auth, basic, cookie_secure, read_json, has_file)
     return app
 
 
 def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origin, can_see, require_admin,
-                  visible_dir, session_player, max_upload_mb, check_auth, basic, cookie_secure, read_json) -> None:
+                  visible_dir, session_player, max_upload_mb, check_auth, basic, cookie_secure, read_json, has_file) -> None:
     """Rutas del modo escritura (--write): jugadores, subida de vídeos, trabajos, borrado y usuarios."""
     import shutil
     import time
@@ -639,14 +650,13 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
     @app.post("/api/sessions/{sid}/reprocess", dependencies=guard)
     def reprocess(sid: str, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
         d, ses = editable(sid, u)
-        if ses.get("type") == "multi":
-            raise bad("Las sesiones de varias cámaras todavía no se pueden reprocesar desde la web")
         group = (ses.get("sync") or {}).get("group")
         if group and (root / str(group)).is_dir():
             raise bad("Este vídeo forma parte de una sesión de varias cámaras: no se reprocesa por separado")
         if ses.get("parent"):
             raise bad("Este clip se reprocesa con el vídeo completo al que pertenece")
-        if not (d / "keypoints_raw.parquet").is_file():
+        cams = ses.get("sessions") or [] if ses.get("type") == "multi" else [sid]
+        if not cams or not all(isinstance(c, str) and has_file(root / c, "keypoints_raw.parquet") for c in cams):
             raise bad("A esta sesión le faltan los datos de pose: no se puede reprocesar")
         if accounts.has_pending(sid):
             raise bad("Ya hay un trabajo pendiente para esta sesión", 409)

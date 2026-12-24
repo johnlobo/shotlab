@@ -35,11 +35,12 @@ body {
 }
 a { color: var(--accent); }
 .top {
-  display: flex; align-items: baseline; gap: .75rem; flex-wrap: wrap;
+  display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
   padding: .8rem 1rem; border-bottom: 1px solid var(--line); background: var(--card);
   position: sticky; top: 0; z-index: 2;
 }
-.brand { font-weight: 700; font-size: 1.15rem; text-decoration: none; color: var(--text); }
+.brand { font-weight: 700; font-size: 1.15rem; text-decoration: none; color: var(--text); display: inline-flex; align-items: center; gap: .5rem; }
+.brand img { display: block; border-radius: 7px; box-shadow: 0 0 0 1px var(--line); }
 .sub { color: var(--muted); font-size: .85rem; }
 main { max-width: 1100px; margin: 0 auto; padding: 1rem; }
 h1 { font-size: 1.3rem; margin: .2rem 0 .3rem; }

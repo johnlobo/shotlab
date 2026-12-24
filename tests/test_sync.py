@@ -173,6 +173,15 @@ def test_create_group_end_to_end(tmp_path):
     assert any("Aciertos: 2 de 3" in o["text"] for o in rep["observations"])
 
     assert (g / "combined.mp4").stat().st_size > 1000
+    # Un clip por tiro, del vídeo combinado
+    clips = rep["session"]["group_clips"]
+    assert [c["shot"] for c in clips] == [1, 2, 3]
+    assert all((g / "clips" / c["file"]).stat().st_size > 1000 for c in clips)
+    assert all(a["end_s"] <= b["start_s"] + 1e-6 for a, b in zip(clips, clips[1:]))  # sin solaparse
+    # Rehacer el grupo no crea otro ni mueve la sincronización
+    assert create_group([side, front], cfg, replace=g) == g
+    assert json.loads((g / "sync.json").read_text())["cameras"][1]["offset_s"] == cam["offset_s"]
+    assert len(list((g / "clips").iterdir())) == 3 and len([d for d in root.iterdir() if d.is_dir()]) == 3
     assert json.loads((front / "session.json").read_text())["sync"]["group"] == g.name
 
     from shotlab.storage import connect, sync as db_sync
@@ -205,3 +214,14 @@ def test_group_that_cannot_be_synced(tmp_path):
 
     with connect(tmp_path / "s.db") as con:  # cada cámara cuenta por separado
         assert {r["session_dir"] for r in con.execute("SELECT session_dir FROM sessions")} == {"leo_side", "leo_back"}
+
+
+def test_secondary_camera_only_gives_what_it_can_measure():
+    from shotlab.sync import _usable
+
+    m = {"elbow_at_release_deg": 90.0, "wrist_peak_speed_torso_s": -1.0, "coach_lateral_miss_diam": 0.3}
+    assert _usable({"metrics": m}, frontal=False)["metrics"] == m
+    assert _usable({"metrics": m}, frontal=True)["metrics"] == {**m, "elbow_at_release_deg": None}
+    guided = _usable({"metrics": m, "guided": True}, frontal=False)["metrics"]
+    assert guided == {**dict.fromkeys(m), "coach_lateral_miss_diam": 0.3}
+    assert m["elbow_at_release_deg"] == 90.0  # el informe de la cámara no cambia

@@ -49,6 +49,8 @@ class Shot:
     """Seguimiento del balón: trayectoria ajustada, puntos y motivo del resultado."""
     # --- Fase 3 (varias cámaras) ---
     camera: str = "cam1"
+    guided: bool = False
+    """True si esta cámara no lo detectó y sus tiempos vienen de otra cámara sincronizada."""
     sync_offset_s: float | None = None
 
     @property

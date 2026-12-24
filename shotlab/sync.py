@@ -265,7 +265,33 @@ def _read(d: Path, name: str) -> dict:
 
 
 def _releases(report: dict) -> list[float]:
-    return [s["release"]["t"] for s in report.get("shots", [])]
+    """Releases vistos por la propia cámara. Los guiados copian el desfase: no sirven para calcularlo."""
+    return [s["release"]["t"] for s in report.get("shots", []) if not s.get("guided")]
+
+
+def guide_missing_shots(dirs: list[Path], syncs: list[CameraSync], reference: int, cfg: Config) -> None:
+    """Reanaliza las cámaras que se perdieron tiros de la referencia, dándoles sus tiempos."""
+    from shotlab.pipeline import AnalysisError, reanalyze_session, say
+
+    ref_shots = _read(dirs[reference], "report.json").get("shots", [])
+    for k, (d, c) in enumerate(zip(dirs, syncs)):
+        if k == reference or not c.synced or not (d / "keypoints_raw.parquet").is_file():
+            continue
+        paired = {int(i) for i, _, _ in c.release_pairs}
+        missing = [{e: s[e]["t"] - c.offset_s for e in ("start", "load_end", "release", "end")}
+                   for i, s in enumerate(ref_shots) if i not in paired and not s.get("guided")]
+        if missing:
+            say(f"\n===== {len(missing)} tiro(s) que la cámara {c.camera} no detectó")
+            try:
+                reanalyze_session(d, [f"storage.db_path={cfg.storage.db_path}",
+                                      f"storage.enabled={str(cfg.storage.enabled).lower()}"], expected_shots=missing)
+            except (AnalysisError, RuntimeError, ValueError) as e:
+                say(f"  ⚠ No se pudieron buscar: {e}")
+        # Parejas definitivas, contando los guiados; el residuo sigue midiéndose solo con los propios
+        pairs = match_releases([s["release"]["t"] for s in ref_shots],
+                               [s["release"]["t"] for s in _read(d, "report.json").get("shots", [])],
+                               c.offset_s, cfg.sync.release_tolerance_s)
+        c.release_pairs = [[i, j, round(dd * 1000, 1)] for i, j, dd in pairs]
 
 
 def compute_sync(dirs: list[Path], cfg: SyncConfig, reference: int = 0) -> list[CameraSync]:
@@ -333,6 +359,22 @@ def _source_rank(key: str, shot: dict, fps: float) -> tuple:
     return (not measured, unreliable, -fps, VIEW_RANK.get(view, 3))
 
 
+BALL_KEYS = {"coach_lateral_miss_diam"}
+
+
+def _usable(shot: dict, frontal: bool) -> dict:
+    """El tiro de una cámara secundaria con solo las medidas que puede aportar al informe combinado.
+
+    - Los ángulos en 2D solo valen de lado: los de una cámara frontal o trasera no rellenan los huecos
+      de la lateral, porque se valorarían como si fueran suyos.
+    - En un tiro guiado esta cámara no vio bien el brazo: solo se usa lo que mide del balón.
+    """
+    def keep(k: str) -> bool:
+        return k in BALL_KEYS if shot.get("guided") else not (frontal and k in ANGLE_KEYS_SIDE)
+
+    return dict(shot, metrics={k: v if keep(k) else None for k, v in (shot.get("metrics") or {}).items()})
+
+
 def combine_reports(dirs: list[Path], syncs: list[CameraSync], reference: int, cfg: Config) -> dict:
     """Une los tiros emparejados de todas las cámaras; cada métrica sale de la mejor cámara para ella."""
     from shotlab.report import build_report
@@ -345,8 +387,9 @@ def combine_reports(dirs: list[Path], syncs: list[CameraSync], reference: int, c
     for k, cs in enumerate(syncs):
         if k == reference:
             continue
+        frontal = (reps[k].get("session") or {}).get("view") in ("front", "back")
         for i, j, _ in cs.release_pairs:
-            groups.setdefault(int(i), {})[k] = reps[k]["shots"][int(j)]
+            groups.setdefault(int(i), {})[k] = _usable(reps[k]["shots"][int(j)], frontal)
     shots = []
     for i in sorted(groups):
         g = groups[i]
@@ -442,8 +485,11 @@ def combined_video(dirs: list[Path], syncs: list[CameraSync], out: Path, cfg: Sy
 
 
 def create_group(dirs: list[Path], cfg: Config, name: str | None = None, reference: int = 0,
-                 out_root: Path | None = None) -> Path:
-    """Sincroniza varias sesiones de cámara y crea la carpeta del grupo con el informe combinado."""
+                 out_root: Path | None = None, replace: Path | None = None) -> Path:
+    """Sincroniza varias sesiones de cámara y crea la carpeta del grupo con el informe combinado.
+
+    `replace`: carpeta de un grupo que ya existe, para rehacerlo en el mismo sitio.
+    """
     from shotlab.pipeline import make_session_dir, say, slugify, write_json
     from shotlab.report import plot_consistency
 
@@ -459,8 +505,8 @@ def create_group(dirs: list[Path], cfg: Config, name: str | None = None, referen
     from datetime import datetime
 
     when = datetime.fromisoformat(ref_ses["recorded_at"]) if ref_ses.get("recorded_at") else datetime.now()
-    gdir = make_session_dir(out_root, ref_ses.get("player", "x"), when,
-                            Path(f"multi-{len(dirs)}cam"), slugify(name) if name else None)
+    gdir = replace or make_session_dir(out_root, ref_ses.get("player", "x"), when,
+                                       Path(f"multi-{len(dirs)}cam"), slugify(name) if name else None)
     say(f"Grupo multicámara: {gdir}")
     for c in syncs:
         txt = "referencia" if c.method == "referencia" else \
@@ -471,6 +517,7 @@ def create_group(dirs: list[Path], cfg: Config, name: str | None = None, referen
         for w in c.warnings:
             say(f"    ⚠ {w}")
 
+    guide_missing_shots(dirs, syncs, reference, cfg)
     all_synced = all(c.synced for c in syncs)
     any_synced = any(c.synced for k, c in enumerate(syncs) if k != reference)
     if not all_synced:
@@ -503,6 +550,22 @@ def create_group(dirs: list[Path], cfg: Config, name: str | None = None, referen
     report["session"] = dict(report["session"], **session)
     report["sync"] = sync_info
     write_json(gdir / "sync.json", sync_info)
+    # El vídeo antes que el informe: los clips se cortan de él y el informe los enlaza.
+    # Una cámara sin sincronizar no entra en el vídeo combinado: saldría desalineada sin que se note.
+    ok = [(d, c) for d, c in zip(dirs, syncs) if c.synced]
+    (gdir / "combined.mp4").unlink(missing_ok=True)
+    if cfg.sync.combined_video and len(ok) > 1:
+        from shotlab.clips import make_group_clips
+
+        say("Vídeo combinado sincronizado…")
+        try:
+            combined_video([d for d, _ in ok], [c for _, c in ok], gdir / "combined.mp4", cfg.sync)
+            if cfg.clips.enabled:
+                session["group_clips"] = make_group_clips(gdir, report["shots"], cfg)
+                say(f"  {len(session['group_clips'])} clip(s), uno por tiro")
+        except RuntimeError as e:
+            say(f"  ⚠ {e}")
+    report["session"] = dict(report["session"], **session)
     write_json(gdir / "session.json", session)
     write_json(gdir / "report.json", report)
     (gdir / "plots").mkdir(exist_ok=True)
@@ -534,14 +597,6 @@ def create_group(dirs: list[Path], cfg: Config, name: str | None = None, referen
                 delete_session(cfg.storage.db_path, d.name)
         except Exception as e:  # noqa: BLE001
             say(f"  ⚠ No se pudo actualizar la base de datos: {e}")
-    # Una cámara sin sincronizar no entra en el vídeo combinado: saldría desalineada sin que se note
-    ok = [(d, c) for d, c in zip(dirs, syncs) if c.synced]
-    if cfg.sync.combined_video and len(ok) > 1:
-        say("Vídeo combinado sincronizado…")
-        try:
-            combined_video([d for d, _ in ok], [c for _, c in ok], gdir / "combined.mp4", cfg.sync)
-        except RuntimeError as e:
-            say(f"  ⚠ {e}")
     from shotlab.pipeline import print_observations
 
     print_observations(report)

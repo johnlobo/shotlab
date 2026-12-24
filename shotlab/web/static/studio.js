@@ -166,7 +166,7 @@ async function renderNew() {
   const files = el("input", { type: "file", accept: "video/*,.mov,.mp4,.m4v", multiple: "" });
   const fileList = el("ul", { class: "videos" });
   const syncHelp = el("p", { class: "muted small" },
-    "Con varios vídeos se entiende que las cámaras grabaron a la vez los mismos tiros. Se sincronizan por el sonido: " +
+    "Tendrás un clip por tiro con todas las cámaras a la vez. Con varios vídeos se entiende que las cámaras grabaron a la vez los mismos tiros. Se sincronizan por el sonido: " +
     "da una palmada fuerte o toca el silbato una vez, cuando ya estén grabando todas. Empieza a grabar en todas con menos de " +
     "30 segundos de diferencia. Si los grabaste en momentos distintos, crea una sesión para cada uno.");
   let busy = false;
@@ -420,6 +420,6 @@ function sessionActions(d, id) {
     try { await api("DELETE", `/api/sessions/${encodeURIComponent(id)}`); location.hash = "#/"; }
     catch (e) { msg.replaceChildren(notice("error", e.message)); del.disabled = false; }
   });
-  return el("div", { class: "actions" }, isMulti ? null : rep, del,
+  return el("div", { class: "actions" }, rep, del,
     busy ? el("span", { class: "muted small" }, "Hay un análisis en curso de esta sesión.") : null, msg);
 }

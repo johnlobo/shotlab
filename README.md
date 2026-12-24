@@ -186,6 +186,12 @@ python -m shotlab sync data/out/<sesión_lateral> data/out/<sesión_frontal>
   fiable, se alinea por la entrada de los sonidos sostenidos y se comprueba con el espectro que sea el mismo
   sonido en las dos cámaras (`sync.min_similarity`). Está calibrado con audio sintético: falta validarlo con
   grabaciones reales.
+- **Tiros que una cámara no detecta**: desde atrás, el cuerpo suele tapar la muñeca y no se reconoce el tiro. Se
+  añaden con los tiempos de la cámara de referencia (`guided`, marcados con un aviso y fuera de las medias), y así
+  se buscan ahí el balón y el aro. Los ángulos de una cámara frontal o trasera nunca rellenan los de la lateral.
+- **Clips**: uno por tiro, cortado del vídeo combinado (`clips/tiro_NN.mp4` en la carpeta del grupo). Son solo
+  vídeo, no sesiones, para no repetir tiros en el historial.
+- **Rehacer un grupo**: `python -m shotlab regroup data/out/<grupo>`, o el botón Reprocesar de la web.
 - **Si no se puede sincronizar** (ni sonido ni tiros en común), esa cámara queda marcada como «sin
   sincronizar» y no entra en el informe ni en el vídeo combinados.
 - **Ajuste fino con los releases**: se emparejan los tiros de las dos cámaras y se corrige con la mediana de las diferencias de release, hasta 120 ms. Así se absorbe el retraso entre audio y vídeo de cada móvil. Si no hay audio útil, se sincroniza solo con los releases.
@@ -363,7 +369,7 @@ Con `--write` el visor deja de ser solo de lectura y añade:
   extensiones de vídeo. Un vídeo subido que no llega a formar sesión se borra pasado un día.
   - **Un vídeo**: se analiza solo y, si quieres, se parte en un clip por tiro.
   - **Varios vídeos**: son cámaras que grabaron a la vez. Se analizan y se **sincronizan por el sonido**
-    (ver la fase 3) en una sola sesión, con el informe y el vídeo combinados. No se cortan clips. Si no
+    (ver la fase 3) en una sola sesión, con el informe y el vídeo combinados. Hay un clip por tiro, con todas las cámaras a la vez. Si no
     hay un sonido común claro se avisa, y no se genera el vídeo combinado.
 - **Análisis** (`#/jobs`): una cola que analiza los vídeos de uno en uno, en un proceso aparte
   (`python -m shotlab analyze`), con el estado y el registro en vivo. Sobrevive a reinicios: los

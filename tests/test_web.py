@@ -215,3 +215,15 @@ def test_player_api_includes_focus_trend(results):
     d = c.get(f"/api/players/{pid}").json()
     assert d["focus_trend"]["status"] == "mejorado" and d["focus_trend"]["fault_id"] == "timing_potencia"
     assert len(d["focus_trend_history"]) == 2
+
+
+def test_icons_are_served_and_linked(tmp_path):
+    root = tmp_path / "out"
+    root.mkdir()
+    c = TestClient(create_app(root))
+    page = c.get("/").text
+    for url, kind in (("/favicon.ico", "image/x-icon"), ("/static/icon.svg", "image/svg+xml"),
+                      ("/static/apple-touch-icon.png", "image/png")):
+        assert f'href="{url}"' in page
+        r = c.get(url)
+        assert r.status_code == 200 and r.headers["content-type"].startswith(kind)

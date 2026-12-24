@@ -52,6 +52,30 @@ def cut_clip(src: Path, dst: Path, start: float, end: float, creation: datetime 
         raise RuntimeError(f"FFmpeg falló cortando el clip: {res.stderr.strip()}")
 
 
+def make_group_clips(gdir: Path, shots: list[dict], cfg: Config) -> list[dict]:
+    """Un clip por tiro del vídeo combinado (todas las cámaras a la vez). Son solo vídeo, no sesiones.
+
+    El vídeo combinado va en el reloj de la cámara de referencia, el mismo que los tiros del grupo.
+    """
+    import shutil
+
+    from shotlab.video import probe
+
+    src, out_dir = gdir / "combined.mp4", gdir / "clips"
+    if out_dir.is_dir():
+        shutil.rmtree(out_dir)
+    if not src.is_file() or not shots:
+        return []
+    shots = sorted(shots, key=lambda s: s["release"]["t"])
+    out_dir.mkdir()
+    out = []
+    for k, (s, (a, b)) in enumerate(zip(shots, clip_windows(shots, float(probe(src).duration), cfg.clips.pad_s)), 1):
+        name = f"tiro_{k:02d}.mp4"
+        cut_clip(src, out_dir / name, a, b, None)
+        out.append({"file": name, "shot": s["index"], "start_s": a, "end_s": b})
+    return out
+
+
 def make_clips(parent: Path, source_video: Path, cfg: Config, player: str, camera: str = "cam1") -> list[Path]:
     """Corta y analiza un clip por cada tiro de la sesión `parent`. Devuelve las carpetas de los clips."""
     from shotlab.pipeline import run_analysis, say, write_json

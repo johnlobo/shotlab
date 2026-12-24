@@ -24,7 +24,7 @@ from shotlab import __version__
 from shotlab.config import Config
 from shotlab.metrics import body_scale, compute_angles, detect_shooting_hand, estimate_view, shot_metrics
 from shotlab.models import Shot
-from shotlab.phases import detect_shots, refine_release
+from shotlab.phases import add_guided_shots, detect_shots, refine_release
 from shotlab.pose import run_pose, run_pose_windows, track_seed_at
 from shotlab.signals import smooth_keypoints
 from shotlab.video import extract_audio, normalize, probe, subsample_step
@@ -151,6 +151,7 @@ def analyze_keypoints(
     warnings: list[str] | None = None,
     has_audio: bool = False,
     session_extra: dict | None = None,
+    expected_shots: list[dict[str, float]] | None = None,
 ) -> Path:
     """Etapas 3-6 a partir de keypoints ya calculados (las usa `analyze` y `reanalyze`)."""
     base_warnings = list(warnings or [])  # avisos de normalización: se conservan al reanalizar
@@ -202,12 +203,17 @@ def analyze_keypoints(
     say("5/6 Detección de tiros y fases…")
     shots = detect_shots(ang, fs, cfg.phases, camera=camera)
     say(f"    {len(shots)} tiro(s) detectado(s)")
+    if expected_shots:
+        n_own = len(shots)
+        shots = add_guided_shots(shots, ang, expected_shots, cfg.phases, camera)
+        say(f"    {len(shots) - n_own} tiro(s) más, con los tiempos de la otra cámara")
 
     # 6. Release a fps completo
     release_windows: dict[int, pd.DataFrame] = {}
     if shots and step > 1 and cfg.pose.refine_release:
         say(f"6/6 Afinando el release a {fps:g} fps…")
-        release_windows = _refine_releases(norm_path, shots, raw, scale, side, fps, fs, width, n_frames, cfg)
+        release_windows = _refine_releases(norm_path, [s for s in shots if not s.guided], raw, scale, side,
+                                           fps, fs, width, n_frames, cfg)
         if release_windows:
             allwin = pd.concat([w.assign(shot=i) for i, w in release_windows.items()], ignore_index=True)
             _write_table(allwin, sdir / "release_windows", write_csv)
@@ -486,7 +492,8 @@ def apply_manual_made(shots: list[Shot], cfg: Config) -> None:
 
 
 def reanalyze_session(sdir: Path, cfg_overrides: list[str], config_file: Path | None = None,
-                      write_csv: bool = False, **direct: object) -> Path:
+                      write_csv: bool = False, expected_shots: list[dict[str, float]] | None = None,
+                      **direct: object) -> Path:
     """Repite las etapas 3-6 de una sesión con otros umbrales, reutilizando los keypoints guardados.
 
     Parte de la configuración por defecto, conserva los datos de la sesión (jugador,
@@ -522,6 +529,7 @@ def reanalyze_session(sdir: Path, cfg_overrides: list[str], config_file: Path | 
         sdir, raw, vmeta, cfg, player=session["player"], recorded_at=session.get("recorded_at", ""),
         video_name=session.get("video", ""), camera=session.get("camera", "cam1"), write_csv=write_csv,
         warnings=prev.get("base_warnings", vmeta.get("warnings", [])), has_audio=bool(session.get("has_audio")),
+        expected_shots=expected_shots,
         session_extra={k: session[k] for k in ("sync", "clips", "parent", "clip_index", "clip_start_s",
                                                 "clip_end_s", "expected_release_s") if session.get(k) is not None},
     )

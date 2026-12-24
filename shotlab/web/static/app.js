@@ -178,6 +178,29 @@ function clipCard(id, n, fullVideo) {
   return card;
 }
 
+function groupClipCard(id, c, shots, fullVideo) {
+  // Clip del vídeo combinado: solo vídeo, las medidas son las del tiro en la sesión
+  const sh = shots.find((x) => x.index === c.shot) || {};
+  const m = sh.metrics || {};
+  const facts = [
+    m.elbow_at_release_deg != null ? `codo ${fmt(m.elbow_at_release_deg, 0)}°` : null,
+    m.knee_flexion_deg != null ? `rodillas ${fmt(m.knee_flexion_deg, 0)}°` : null,
+    m.launch_angle_deg != null ? `salida ${fmt(m.launch_angle_deg, 0)}°` : null,
+  ].filter(Boolean).join(" · ");
+  return el("article", { class: "clip-card" },
+    el("video", { src: `/media/${encodeURIComponent(id)}/clips/${encodeURIComponent(c.file)}`, controls: "", playsinline: "",
+      preload: "metadata", muted: "", class: "clip-video" }),
+    el("div", { class: "clip-meta" },
+      el("strong", {}, `Tiro ${c.shot}`), el("span", { class: "muted small" }, ` · ${fmt(c.start_s, 1)}–${fmt(c.end_s, 1)} s `),
+      sh.made === true ? el("span", { class: "st st-ok" }, "✓ dentro")
+        : sh.made === false ? el("span", { class: "st st-out" }, "✗ fuera") : el("span", { class: "muted" }, "resultado ?"),
+      facts ? el("div", { class: "small" }, facts) : null,
+      sh.included === false ? el("div", { class: "small muted" }, "Detección dudosa: no cuenta en las medias") : null,
+      fullVideo ? el("div", { class: "clip-actions small" }, el("button", { type: "button", class: "linklike",
+        onclick: () => { fullVideo.currentTime = c.start_s; fullVideo.scrollIntoView({ behavior: "smooth", block: "nearest" }); } },
+      "Ver en el vídeo completo")) : null));
+}
+
 function safeUrl(u) {
   // Solo enlaces http(s) a la publicación original; nada de javascript: ni rutas relativas
   try { const x = new URL(u); return x.protocol === "https:" || x.protocol === "http:" ? x.href : null; }
@@ -435,6 +458,13 @@ async function renderSession(id) {
         el("h3", {}, `Recortes: un tiro por clip (${s.clips.length})`),
         el("p", { class: "muted small" }, "Cada recorte tiene su propio análisis: vídeo con esqueleto, métricas, resultado y qué trabajar."),
         grid)));
+  } else if (s.group_clips && s.group_clips.length) {
+    parts.push(el("section", { class: "clip-panel", id: "clip-panel", "aria-label": "Vídeo completo y recortes" },
+      el("div", { class: "clip-panel-head" }, el("h2", {}, "Vídeo completo"), ...videoParts),
+      el("div", { class: "clip-panel-body" },
+        el("h3", {}, `Recortes: un tiro por clip (${s.group_clips.length})`),
+        el("p", { class: "muted small" }, "Todas las cámaras a la vez, sincronizadas."),
+        el("div", { class: "clip-grid" }, s.group_clips.map((c) => groupClipCard(id, c, d.shots || [], video))))));
   } else {
     parts.push(...videoParts);
   }

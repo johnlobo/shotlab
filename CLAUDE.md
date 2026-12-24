@@ -46,10 +46,13 @@ Análisis de la mecánica de tiro en baloncesto a partir de vídeo del móvil. U
    - Sincronización por audio: palmada y, si falla, silbato (`sync.sustained_offset`, con comprobación
      espectral). Sin sonido ni tiros en común, el grupo queda con `synced: false` y sin vídeo combinado.
    - En `shotlab.db` cuenta el grupo y no sus cámaras (`storage.is_group`).
-   - Reprocesar un grupo desde la web: pendiente.
+   - Tiros que una cámara no ve (típico en la trasera: el cuerpo tapa la muñeca): `phases.add_guided_shots`,
+     con los tiempos de la referencia. No cuentan en las medias ni en el cálculo del desfase.
+   - Clips por tiro cortados del vídeo combinado (`clips.make_group_clips`), sin crear sesiones.
+   - Reprocesar un grupo: reanaliza cada cámara y ejecuta `regroup` en la misma carpeta.
 
 Estado a 2026-12-24:
-- v0.7.0 publicada el 2026-12-24 (varias cámaras por sesión), en modo escritura.
+- v0.7.1 publicada el 2026-12-24 (varias cámaras por sesión, con clips), en modo escritura.
 - Hay 1 cuenta de administrador en `web.db`.
 - Los análisis desde la web fallaban en la v0.6.0: a la imagen le faltaban `libegl1` y `libgles2`, que
   MediaPipe necesita (detectado el 2026-12-24 con la primera subida real; corregido en el Dockerfile).
@@ -89,7 +92,7 @@ Pendiente:
 - CI (`.github/workflows/ci.yml`): pytest en cada push/PR a `main`.
 - Release (`release.yml`): al publicar una release de GitHub construye la imagen y la despliega con
   `deploy-app shotlab` por SSH. Publica con `gh release create vX.Y.Z --generate-notes` (lo hace el usuario
-  o una sesión con GitHub). Versión actual: v0.7.0 (2026-12-24).
+  o una sesión con GitHub). Versión actual: v0.7.1 (2026-12-24).
 - Si falla el pull por red, repetir en vps1: `cd ~/docker/shotlab && docker compose pull && docker compose up -d` (o relanzar el job: `gh run rerun <id> --failed`).
 - Archivos de servidor en el repo: `deploy/compose.yml` y `deploy/Caddyfile.snippet`.
 
