@@ -22,7 +22,7 @@ import pandas as pd
 
 from shotlab import __version__
 from shotlab.config import Config
-from shotlab.metrics import body_scale, compute_angles, detect_shooting_hand, estimate_view, shot_metrics
+from shotlab.metrics import arm_visibility, body_scale, compute_angles, detect_shooting_hand, estimate_view, shot_metrics
 from shotlab.models import Shot
 from shotlab.phases import add_guided_shots, detect_shots, refine_release
 from shotlab.pose import run_pose, run_pose_windows, track_seed_at
@@ -245,7 +245,8 @@ def analyze_keypoints(
             warnings.append(f"Balón no analizado: {e}")
             say(f"  ⚠ {e}")
     baskets = []
-    if cfg.ball.enabled and cfg.ball.auto_hoop and cfg.ball.scan_baskets and len(cfg.ball.hoop) < 3:
+    if cfg.ball.enabled and cfg.ball.auto_hoop and cfg.ball.scan_baskets and len(cfg.ball.hoop) < 3 \
+            and not cfg.ball.hoop_marks:
         say("Canastas: buscando el aro y el balón que lo atraviesa…")
         try:
             baskets = basket_stage(sdir, shots, fps, n_frames, cfg, smooth)
@@ -273,12 +274,15 @@ def analyze_keypoints(
         "has_audio": bool(has_audio),
         "hoop": list(cfg.ball.hoop) if cfg.ball.hoop else None,
         "made_manual": list(cfg.ball.made_manual) if cfg.ball.made_manual else None,
+        "hoop_marks": list(cfg.ball.hoop_marks) or None,
+        "made_marks": list(cfg.ball.made_marks) or None,
         **(session_extra or {}),
     }
     write_json(sdir / "session.json", session)
     analysis = {
         "session": session,
         "hand": hand_info,
+        "arm_visibility": arm_visibility(raw, [s.release.t for s in shots], cfg.signals.min_confidence),
         "body_scale": scale.to_dict(),
         "view_estimate": view_est,
         "pose": {"backend": cfg.pose.backend, "model": cfg.pose.model, "pose_fps": fs, "step": step,
@@ -348,7 +352,7 @@ def ball_stage(sdir: Path, shots: list[Shot], smooth: pd.DataFrame, ang: pd.Data
                n_frames: int, cfg: Config) -> None:
     """Detecta y sigue el balón en cada tiro; rellena ángulo/velocidad de salida y, con aro, el acierto."""
     from shotlab.ball import (ball_release_time, create_ball_detector, detect_in_frames, extend_with_parabola,
-                              fit_trajectory, judge_made, track_ball, window_frames)
+                              fit_trajectory, hoop_at, judge_made, track_ball, window_frames)
     from shotlab.models import Event
 
     bc = cfg.ball
@@ -369,7 +373,7 @@ def ball_stage(sdir: Path, shots: list[Shot], smooth: pd.DataFrame, ang: pd.Data
     hoop = tuple(bc.hoop) if len(bc.hoop) >= 3 else None
     # Aro automático: solo si no se ha marcado a mano
     hoop_dets = None
-    if hoop is None and bc.auto_hoop:
+    if hoop is None and not bc.hoop_marks and bc.auto_hoop:
         from shotlab.ball import create_hoop_detector, detect_hoops
 
         hpath, hmeta = sdir / "hoop_detections.parquet", sdir / "hoop_detections.json"
@@ -422,8 +426,9 @@ def ball_stage(sdir: Path, shots: list[Shot], smooth: pd.DataFrame, ang: pd.Data
             s.metrics["launch_angle_deg"] = round(traj.launch_angle_deg, 1)
             if traj.speed_ms is not None:
                 s.metrics["launch_speed_ms"] = round(traj.speed_ms, 2)
-        if hoop is not None and full:
-            res = judge_made(full, hoop, s.release.t, bc)
+        shot_hoop = hoop or hoop_at(bc.hoop_marks, s.release.t)
+        if shot_hoop is not None and full:
+            res = judge_made(full, shot_hoop, s.release.t, bc)
             s.made, s.made_source = res.made, ("auto" if res.made is not None else None)
             s.ball["result_reason"] = res.reason
             s.ball["cross"] = [res.cross_x, res.cross_t]
@@ -489,6 +494,12 @@ def apply_manual_made(shots: list[Shot], cfg: Config) -> None:
         if v is None or not np.isfinite(v) or v < 0:
             continue
         s.made, s.made_source = bool(v), "manual"
+    marks = cfg.ball.made_marks or ()
+    for t, v in zip(marks[::2], marks[1::2]):
+        if shots:
+            s = min(shots, key=lambda x: abs(x.release.t - t))
+            if abs(s.release.t - t) <= cfg.ball.made_mark_max_s:
+                s.made, s.made_source = bool(v), "manual"
 
 
 def reanalyze_session(sdir: Path, cfg_overrides: list[str], config_file: Path | None = None,
@@ -515,6 +526,9 @@ def reanalyze_session(sdir: Path, cfg_overrides: list[str], config_file: Path | 
         cfg.ball.hoop = tuple(float(v) for v in session["hoop"])
     if session.get("made_manual"):
         cfg.ball.made_manual = tuple(float(v) for v in session["made_manual"])
+    for k in ("hoop_marks", "made_marks"):
+        if session.get(k):
+            setattr(cfg.ball, k, tuple(float(v) for v in session[k]))
     if (prev.get("hand") or {}).get("source") == "parametro":
         cfg.metrics.hand = prev["hand"]["side"]
     if config_file is not None:

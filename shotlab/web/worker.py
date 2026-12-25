@@ -129,11 +129,30 @@ class Worker:
         dirs = [d for d in dirs if d.is_dir()]
         steps = [("reanalyze", d) for d in dirs] + ([("regroup", sdir)] if multi else [])
         for i, (cmd, d) in enumerate(steps):
-            rc, out = self._run([self.python, "-m", "shotlab", cmd, str(d)], log, append=i > 0)
+            extra = self._corrections(job["params"], d, sdir) if cmd == "reanalyze" else []
+            rc, out = self._run([self.python, "-m", "shotlab", cmd, str(d), *extra], log, append=i > 0)
             out = self.clean(out)
             if rc != 0:
                 return False, _last_error(out) or f"El reanálisis de {d.name} terminó con código {rc}"
         return True, None
+
+    def _corrections(self, p: dict[str, Any], d: Path, sdir: Path) -> list[str]:
+        """Opciones de `reanalyze` con lo corregido en la web. En un clip, los tiempos van desde su inicio."""
+        import json
+
+        out = ["--hand", p["hand"]] if p.get("hand") else []
+        hoops, made = p.get("hoops") or {}, p.get("made")
+        t0, key = 0.0, d.name
+        ses = json.loads((d / "session.json").read_text(encoding="utf-8"))
+        if ses.get("parent") == sdir.name:
+            t0, key = float(ses.get("clip_start_s") or 0), sdir.name
+        if key in hoops:
+            flat = [v for t, x, y, dia in hoops[key] for v in (t - t0, x, y, dia)]
+            out += ["--set", "ball.hoop_marks=" + ",".join(f"{v:.3f}" for v in flat)]
+        # El resultado va en el reloj de la referencia (primera cámara del grupo)
+        if made is not None and key == p.get("made_session"):
+            out += ["--set", "ball.made_marks=" + ",".join(f"{v:.3f}" for t, m in made for v in (t - t0, m))]
+        return out
 
     def _run(self, cmd: list[str], log: Path, append: bool = False,
              timeout_s: int | None = None) -> tuple[int, str]:

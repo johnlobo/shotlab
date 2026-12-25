@@ -374,6 +374,12 @@ Con `--write` el visor deja de ser solo de lectura y añade:
 - **Análisis** (`#/jobs`): una cola que analiza los vídeos de uno en uno, en un proceso aparte
   (`python -m shotlab analyze`), con el estado y el registro en vivo. Sobrevive a reinicios: los
   trabajos a medias vuelven a la cola.
+- **Corregir mano, aro y resultado** (en cada sesión): confirmas la mano de tiro, marcas el aro tocándolo
+  sobre el vídeo e indicas si entró cada tiro. Al guardar se reprocesa la sesión.
+  - El aro se marca por tiro (`ball.hoop_marks`): cada tiro usa la marca más cercana en el tiempo, así que
+    basta una si la cámara no se movió. Con varias cámaras, márcalo en la frontal o la trasera.
+  - El resultado a mano (`ball.made_marks`) manda sobre el automático y cuenta en los aciertos de la sesión
+    aunque la confianza del tiro sea baja.
 - En cada sesión hay dos botones:
   - **Reprocesar**: repite el análisis sin recalcular la pose, también en sus clips.
   - **Borrar sesión**: borra la sesión con sus clips, su vídeo subido y sus filas en `shotlab.db`, y

@@ -243,6 +243,13 @@ class BallConfig:
     hoop_rim_w_frac: float = 0.9
     hoop: tuple[float, ...] = ()
     """Aro marcado a mano: x, y (centro) y diámetro en píxeles del vídeo normalizado. Vacío = sin aro."""
+    hoop_marks: tuple[float, ...] = ()
+    """Aro marcado en la web, en grupos de 4: t, x, y, diámetro. Cada tiro usa la marca más cercana en el
+    tiempo, así que vale aunque la cámara se mueva entre tiros."""
+    made_marks: tuple[float, ...] = ()
+    """Resultado marcado en la web, en pares: t del release, 1 = dentro / 0 = fuera."""
+    made_mark_max_s: float = 1.5
+    """Distancia máxima entre una marca de resultado y el release del tiro al que se aplica."""
 
 
 @dataclass

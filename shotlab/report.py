@@ -175,6 +175,44 @@ def build_report(analysis: dict[str, Any], cfg: Config) -> dict[str, Any]:
     return report
 
 
+ARM_HIDDEN = 0.4
+ARM_SEEN = 0.7
+HAND_CONFLICT_CONF = 0.5
+_ARM = {"right": "derecho", "left": "izquierdo"}
+_HAND = {"right": "derecha", "left": "izquierda"}
+
+
+def hand_observations(analysis: dict) -> list[dict[str, str]]:
+    """Avisos de cámara lateral en el lado contrario al brazo que tira y de mano de tiro dudosa."""
+    hand = analysis.get("hand") or {}
+    side = hand.get("side")
+    if side not in _ARM:
+        return []
+    other = "left" if side == "right" else "right"
+    vis = analysis.get("arm_visibility") or {}
+    declared_side = (analysis.get("session") or {}).get("view") == "side"
+    if declared_side and vis.get(side, 1) < ARM_HIDDEN and vis.get(other, 0) >= ARM_SEEN:
+        return [{"level": "bad", "text":
+                 f"La cámara lateral está en el lado contrario al brazo que tira: el {_ARM[side]} solo se ve en el "
+                 f"{vis[side]:.0%} de los fotogramas del tiro. No te fíes de las medidas de codo, muñeca ni salida, y "
+                 f"reprocesar no lo arregla: la próxima vez, graba desde la {_HAND[side]} del jugador."}]
+    if hand.get("source") != "auto":
+        return []
+    cams = [c for c in analysis.get("camera_hands") or []
+            if c["side"] == other and (c.get("confidence") or 0) >= HAND_CONFLICT_CONF
+            and c["confidence"] > (hand.get("confidence") or 0)]
+    if cams:
+        return [{"level": "bad", "text":
+                 f"Las cámaras no coinciden en la mano de tiro: se ha medido el brazo {_ARM[side]}, pero la cámara "
+                 f"{cams[0]['camera']} apunta a que tira con la {_HAND[other]}. Si es así, estas medidas son del brazo "
+                 f"de apoyo: confirma la mano en «Corregir mano, aro y resultado»."}]
+    if declared_side and vis.get(other, 1) < ARM_HIDDEN and vis.get(side, 0) >= ARM_SEEN:
+        return [{"level": "warn", "text":
+                 f"Solo se ve bien el brazo {_ARM[side]}, y es el que se ha medido. Si tira con la {_HAND[other]}, las "
+                 f"medidas son del brazo de apoyo: confirma la mano en «Corregir mano, aro y resultado»."}]
+    return []
+
+
 def observations(analysis: dict, shots: list[dict], included: list[dict], consistency: dict,
                  cfg: Config) -> list[dict[str, str]]:
     """Frases de resumen, de más a menos importante. level: bad | warn | ok | info."""
@@ -201,19 +239,28 @@ def observations(analysis: dict, shots: list[dict], included: list[dict], consis
                 f"ni consistencia")
     out.append({"level": "info", "text": txt + "."})
 
-    known = [x for x in included if x.get("made") is not None]
+    out += hand_observations(analysis)
+
+    # Un resultado indicado a mano cuenta aunque la pose del tiro sea dudosa: lo ha visto una persona
+    known = [x for x in shots if x.get("made") is not None
+             and (x in included or str(x.get("made_source") or "").startswith("manual"))]
     if known:
         n_made = sum(1 for x in known if x["made"])
         pct = 100 * n_made / len(known)
-        unknown = len(included) - len(known)
+        unknown = len(shots) - len(known)
         out.append({"level": "ok" if pct >= 50 else "info", "text":
                     f"Aciertos: {n_made} de {len(known)} ({pct:.0f} %)"
                     + (f"; {unknown} sin determinar" if unknown else "") + "."})
-    elif not ((analysis.get("session") or {}).get("hoop")) and not analysis.get("baskets"):
-        if any((x.get("ball") or {}).get("detected") for x in shots):
+    elif not analysis.get("baskets"):
+        marked = any((analysis.get("session") or {}).get(k) for k in ("hoop", "hoop_marks"))
+        if marked:
             out.append({"level": "info", "text":
-                        "Para detectar aciertos, marca el aro: python -m shotlab hoop-grid <sesión> y luego "
-                        "reanalyze --hoop x,y,diámetro (o indica el resultado con --made 1,0,…)."})
+                        "Con el aro marcado, tampoco se ve si el balón entra. Indica el resultado de cada tiro en "
+                        "«Corregir mano, aro y resultado»."})
+        elif any((x.get("ball") or {}).get("detected") for x in shots):
+            out.append({"level": "info", "text":
+                        "No se sabe si los tiros entraron. En la web, abre «Corregir mano, aro y resultado» y marca "
+                        "el aro o indica el resultado de cada tiro."})
 
     ve = analysis.get("view_estimate") or {}
     if ve.get("view") and ve["view"] != "side":

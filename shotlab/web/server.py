@@ -647,9 +647,49 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
         ses = json.loads((d / "session.json").read_text(encoding="utf-8"))
         return d, ses
 
+    def number_rows(rows: Any, width: int, what: str) -> list[list[float]]:
+        """Lista de filas de `width` números finitos y razonables."""
+        ok = isinstance(rows, list) and len(rows) <= 60 and all(
+            isinstance(r, list) and len(r) == width
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 100_000 for v in r)
+            for r in rows)
+        if not ok:
+            raise bad(f"{what} no válido")
+        return [[float(v) for v in r] for r in rows]
+
+    @app.post("/api/sessions/{sid}/corrections", dependencies=guard)
+    async def corrections(sid: str, request: Request, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
+        """Mano de tiro, aro y resultado indicados a mano; se guardan al reprocesar la sesión."""
+        body = await body_json(request)
+        cams = reprocessable(sid, u)[1]
+        params: dict[str, Any] = {}
+        if body.get("hand"):
+            if body["hand"] not in ("right", "left"):
+                raise bad("Mano no válida")
+            params["hand"] = body["hand"]
+        if body.get("hoops") is not None:
+            if not isinstance(body["hoops"], dict) or not set(body["hoops"]) <= set(cams):
+                raise bad("Aro no válido")
+            params["hoops"] = {c: number_rows(r, 4, "Aro") for c, r in body["hoops"].items()}
+            if any(r[3] <= 0 for rows in params["hoops"].values() for r in rows):
+                raise bad("Aro no válido")
+        if body.get("made") is not None:
+            params["made"] = number_rows(body["made"], 2, "Resultado")
+            if any(m not in (0, 1) for _, m in params["made"]):
+                raise bad("Resultado no válido")
+            params["made_session"] = cams[0]
+        if not params:
+            raise bad("No hay nada que corregir")
+        return add_reprocess(sid, u, params)
+
     @app.post("/api/sessions/{sid}/reprocess", dependencies=guard)
     def reprocess(sid: str, u: dict[str, Any] = Depends(identity)) -> JSONResponse:
-        d, ses = editable(sid, u)
+        reprocessable(sid, u)
+        return add_reprocess(sid, u, {})
+
+    def reprocessable(sid: str, u: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        """La sesión y sus cámaras (la primera es la referencia), si se puede reprocesar."""
+        _, ses = editable(sid, u)
         group = (ses.get("sync") or {}).get("group")
         if group and (root / str(group)).is_dir():
             raise bad("Este vídeo forma parte de una sesión de varias cámaras: no se reprocesa por separado")
@@ -660,7 +700,11 @@ def _write_routes(app, root, db, uploads, accounts, worker, identity, same_origi
             raise bad("A esta sesión le faltan los datos de pose: no se puede reprocesar")
         if accounts.has_pending(sid):
             raise bad("Ya hay un trabajo pendiente para esta sesión", 409)
-        jid = accounts.add_job(u["username"], "reanalyze", ses.get("player"), {}, session_dir=sid)
+        return ses, cams
+
+    def add_reprocess(sid: str, u: dict[str, Any], params: dict[str, Any]) -> JSONResponse:
+        ses = json.loads((root / sid / "session.json").read_text(encoding="utf-8"))
+        jid = accounts.add_job(u["username"], "reanalyze", ses.get("player"), params, session_dir=sid)
         worker.notify()
         return JSONResponse({"job": jid}, status_code=201)
 

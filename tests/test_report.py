@@ -45,3 +45,32 @@ def test_report_non_side_view_is_not_judged():
     assert r["shots"][0]["assessment"]["knee_flexion_deg"] == "approx"
     assert not any(o["level"] == "bad" for o in r["observations"])
     assert any("diagonal" in o["text"] for o in r["observations"])
+
+
+def _hand_texts(**analysis):
+    from shotlab.report import hand_observations
+
+    return " ".join(o["text"] for o in hand_observations({"session": {"view": "side"}, **analysis}))
+
+
+def test_camera_on_the_wrong_side_and_doubtful_hand():
+    right = {"side": "right", "source": "parametro"}
+    auto_left = {"side": "left", "source": "auto", "confidence": 0.29}
+    hidden = _hand_texts(hand=right, arm_visibility={"right": 0.1, "left": 1.0})
+    assert "lado contrario" in hidden and "derecho" in hidden and "10%" in hidden
+    assert _hand_texts(hand=right, arm_visibility={"right": 0.9, "left": 0.1}) == ""
+    seen_left = {"right": 0.2, "left": 0.85}
+    assert "confirma la mano" in _hand_texts(hand=auto_left, arm_visibility=seen_left)
+    assert _hand_texts(hand=dict(auto_left, source="parametro"), arm_visibility=seen_left) == ""  # ya confirmada
+    cams = [{"camera": "trasera", "side": "right", "confidence": 0.89}]
+    assert "no coinciden" in _hand_texts(hand=auto_left, arm_visibility=seen_left, camera_hands=cams)
+    assert "no coinciden" not in _hand_texts(hand=auto_left, camera_hands=[dict(cams[0], confidence=0.2)])
+    # En una cámara trasera no tiene sentido hablar del lado
+    assert _hand_texts(session={"view": "back"}, hand=right, arm_visibility={"right": 0.1, "left": 1.0}) == ""
+
+
+def test_manual_result_counts_even_with_low_confidence():
+    shots = [dict(_shot(1, 170, 40, conf=0.2), made=True, made_source="manual:lateral"),
+             dict(_shot(2, 170, 40, conf=0.2), made=True, made_source="auto")]
+    r = build_report({"session": {"fps": 60}, "view_estimate": {"view": "side"}, "shots": shots}, Config())
+    assert any("Aciertos: 1 de 1" in o["text"] and "1 sin determinar" in o["text"] for o in r["observations"])

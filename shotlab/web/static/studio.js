@@ -196,6 +196,21 @@ async function renderNew() {
     drawVideos();
   });
   drawVideos();
+  const placement = el("div", { class: "placement small" });
+  const drawPlacement = () => {
+    const n = { right: "derecha", left: "izquierda" }[hand.value];
+    placement.replaceChildren(el("strong", {}, "Dónde poner las cámaras"),
+      el("ul", {},
+        el("li", {}, el("strong", {}, "Lateral: "), n ? `a la ${n} del jugador, el lado del brazo que tira`
+          : "en el lado del brazo que tira (a la derecha del jugador si es diestro)",
+        ", perpendicular al tiro y a la altura del pecho. Desde el otro lado, el cuerpo tapa el brazo y no se puede medir."),
+        el("li", {}, el("strong", {}, "Segunda cámara: "), `de frente${n ? `, algo hacia la ${n} del jugador` : ""}, o desde atrás con el aro en el plano para ver si entra.`),
+        el("li", {}, "Fijas, a 60 fps o más y con el jugador entero. Empieza a grabar unos segundos antes del primer tiro.")),
+      n ? "" : el("p", {}, "Si sabes con qué mano tira, elígela arriba: la detección automática puede equivocarse si solo se ve un brazo."));
+  };
+  hand.addEventListener("change", drawPlacement);
+  sel.addEventListener("change", drawPlacement);
+  drawPlacement();
 
   const go = el("button", { type: "submit", class: "primary" }, "Subir y analizar");
   const form = el("form", { class: "studio", novalidate: "" },
@@ -205,9 +220,7 @@ async function renderNew() {
         field("Mano de tiro", hand))),
     el("fieldset", {}, el("legend", {}, "2. Vídeos de la sesión"),
       field("Añadir vídeos", files, `Hasta ${ME.max_cameras}, uno por cámara. Máximo ${ME.max_upload_mb} MB por vídeo.`),
-      fileList, syncHelp, clipsRow,
-      el("p", { class: "muted small" }, "Consejo: con trípode, a 60 fps o más y con el jugador entero en el plano. " +
-        "La vista lateral es la que mejor mide codo y rodillas; la frontal o la trasera, la dirección del tiro.")),
+      fileList, syncHelp, clipsRow, placement),
     el("div", { class: "row" }, go), msg);
 
   form.addEventListener("submit", async (ev) => {
@@ -420,6 +433,151 @@ function sessionActions(d, id) {
     try { await api("DELETE", `/api/sessions/${encodeURIComponent(id)}`); location.hash = "#/"; }
     catch (e) { msg.replaceChildren(notice("error", e.message)); del.disabled = false; }
   });
-  return el("div", { class: "actions" }, rep, del,
-    busy ? el("span", { class: "muted small" }, "Hay un análisis en curso de esta sesión.") : null, msg);
+  return el("div", {}, el("div", { class: "actions" }, rep, del,
+    busy ? el("span", { class: "muted small" }, "Hay un análisis en curso de esta sesión.") : null, msg),
+  isClip || busy ? null : correctPanel(d, id));
+}
+
+// Mano, aro y resultado indicados a mano. El aro se marca sobre el propio vídeo, en píxeles del vídeo
+// normalizado; cada tiro usa la marca más cercana en el tiempo, por si la cámara se movió entre tiros.
+function correctPanel(d, id) {
+  const body = el("div", { class: "studio" });
+  const box = el("details", { class: "correct" }, el("summary", {}, "Corregir mano, aro y resultado"), body);
+  box.addEventListener("toggle", async () => {
+    if (!box.open || body.childNodes.length) return;
+    body.replaceChildren(el("p", { class: "muted" }, "Cargando…"));
+    try { await fillCorrectPanel(d, id, body); } catch (e) { body.replaceChildren(notice("error", e.message)); }
+  });
+  return box;
+}
+
+async function fillCorrectPanel(d, id, body) {
+  const s = d.session || {};
+  const ids = s.type === "multi" ? s.sessions || [] : [id];
+  const cams = await Promise.all(ids.map(async (cid) => {
+    const c = cid === id ? d : await getJSON("/api/sessions/" + encodeURIComponent(cid));
+    const flat = (c.session || {}).hoop_marks || [];
+    const marks = [];
+    for (let i = 0; i + 3 < flat.length; i += 4) marks.push(flat.slice(i, i + 4));
+    return { id: cid, name: (c.session || {}).camera || cid, view: (c.session || {}).view, shots: c.shots || [], marks, touched: false };
+  }));
+  const ref = cams[0];
+  const msg = el("div");
+
+  const auto = d.hand && d.hand.source === "auto";
+  const side = d.hand ? d.hand.side : "";
+  const hand = el("select", {},
+    auto || !side ? el("option", { value: "" }, `Sin confirmar${side ? ` (detectada: ${side === "left" ? "izquierda" : "derecha"})` : ""}`) : null,
+    el("option", { value: "right" }, "Derecha"), el("option", { value: "left" }, "Izquierda"));
+  hand.value = auto ? "" : side;
+
+  // --- resultado ---
+  const saved = (ref.id === id ? s : (await getJSON("/api/sessions/" + encodeURIComponent(ref.id))).session || {}).made_marks || [];
+  const made = ref.shots.map((sh) => {
+    const sel = el("select", {}, el("option", { value: "" }, "Automático"), el("option", { value: "1" }, "Dentro"),
+      el("option", { value: "0" }, "Fuera"));
+    for (let i = 0; i + 1 < saved.length; i += 2) if (Math.abs(saved[i] - sh.release_t) <= 1.5) sel.value = String(saved[i + 1]);
+    return { t: sh.release_t, first: sel.value, sel };
+  });
+
+  // --- aro --- La que mejor ve el aro (frontal o trasera) sale primero
+  const byView = [...cams].sort((a, b) => (a.view === "side") - (b.view === "side"));
+  let cam = byView[0], t = 0;
+  const SVG = "http://www.w3.org/2000/svg";
+  const video = el("video", { muted: "", playsinline: "", preload: "auto" });
+  const svg = document.createElementNS(SVG, "svg");
+  const ring = document.createElementNS(SVG, "circle");
+  ring.setAttribute("class", "hoop-ring");
+  svg.append(ring);
+  const stage = el("div", { class: "hoop-stage", tabindex: "0", role: "application",
+    "aria-label": "Fotograma del tiro: toca el centro del aro. Con el teclado, mueve el círculo con las flechas" }, video, svg);
+  const size = el("input", { type: "range", "aria-label": "Tamaño del aro" });
+  const state = el("p", { class: "muted small", role: "status" });
+  const camSel = el("select", { "aria-label": "Cámara" }, byView.map((c) => el("option", { value: c.id }, c.name)));
+  const shotRow = el("div", { class: "controls" });
+  const clear = el("button", { type: "button" }, "Quitar marcas de esta cámara");
+  const nearest = () => cam.marks.reduce((b, m) => (!b || Math.abs(m[0] - t) < Math.abs(b[0] - t) ? m : b), null);
+  const own = () => cam.marks.find((m) => m[0] === t);
+  const draw = () => {
+    const w = video.videoWidth, h = video.videoHeight;
+    if (!w) return;
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    size.min = Math.round(w * 0.02); size.max = Math.round(w * 0.35);
+    const m = nearest();
+    ring.style.display = m ? "" : "none";
+    size.disabled = !m;
+    clear.disabled = !m;
+    if (m) {
+      ring.setAttribute("cx", m[1]); ring.setAttribute("cy", m[2]); ring.setAttribute("r", m[3] / 2);
+      size.value = m[3];
+    }
+    state.textContent = !m ? "Toca el centro del aro." : own() ? "Aro marcado en este tiro."
+      : "Marca heredada de otro tiro. Si el círculo no cae sobre el aro, tócalo aquí.";
+  };
+  const put = (x, y, dia) => {
+    const m = own();
+    if (m) { m[1] = x; m[2] = y; m[3] = dia; } else cam.marks.push([t, x, y, dia]);
+    cam.touched = true;
+    draw();
+  };
+  stage.addEventListener("click", (ev) => {
+    const r = stage.getBoundingClientRect(), m = nearest();
+    if (!video.videoWidth) return;
+    put(Math.round((ev.clientX - r.left) / r.width * video.videoWidth), Math.round((ev.clientY - r.top) / r.height * video.videoHeight),
+      m ? m[3] : Math.round(video.videoWidth * 0.1));
+  });
+  stage.addEventListener("keydown", (ev) => {
+    const k = { ArrowLeft: [-2, 0], ArrowRight: [2, 0], ArrowUp: [0, -2], ArrowDown: [0, 2] }[ev.key];
+    if (!k || !video.videoWidth) return;
+    ev.preventDefault();
+    const m = nearest() || [t, video.videoWidth / 2, video.videoHeight / 2, Math.round(video.videoWidth * 0.1)];
+    put(Math.max(0, m[1] + k[0]), Math.max(0, m[2] + k[1]), m[3]);
+  });
+  size.addEventListener("input", () => { const m = nearest(); if (m) put(m[1], m[2], Number(size.value)); });
+  clear.addEventListener("click", () => { cam.marks = []; cam.touched = true; draw(); });
+  video.addEventListener("loadeddata", () => { video.currentTime = t + 0.4; draw(); });
+  video.addEventListener("error", () => { state.textContent = "No se pudo cargar el vídeo de esta cámara."; });
+  const pickShot = (i) => {
+    t = cam.shots[i].release_t;
+    [...shotRow.children].forEach((b, k) => b.setAttribute("aria-pressed", k === i ? "true" : "false"));
+    if (video.readyState >= 1) video.currentTime = t + 0.4;
+    draw();
+  };
+  const pickCam = () => {
+    cam = cams.find((c) => c.id === camSel.value);
+    video.src = `/media/${encodeURIComponent(cam.id)}/normalized.mp4`;
+    shotRow.replaceChildren(...cam.shots.map((sh, i) => el("button", { type: "button", onclick: () => pickShot(i) }, `Tiro ${sh.index}`)));
+    stage.hidden = size.hidden = clear.hidden = !cam.shots.length;
+    if (cam.shots.length) pickShot(0); else state.textContent = "Esta cámara no tiene tiros detectados.";
+  };
+  camSel.addEventListener("change", pickCam);
+
+  const save = el("button", { type: "button", class: "primary" }, "Guardar y reprocesar");
+  save.addEventListener("click", async () => {
+    msg.replaceChildren();
+    const req = {};
+    if (hand.value && (auto || hand.value !== side)) req.hand = hand.value;
+    const touched = cams.filter((c) => c.touched);
+    if (touched.length) req.hoops = Object.fromEntries(touched.map((c) => [c.id, c.marks]));
+    if (made.some((m) => m.sel.value !== m.first)) {
+      req.made = made.filter((m) => m.sel.value !== "").map((m) => [m.t, Number(m.sel.value)]);
+    }
+    if (!Object.keys(req).length) { msg.replaceChildren(notice("error", "No has cambiado nada.")); return; }
+    save.disabled = true;
+    try { await api("POST", `/api/sessions/${encodeURIComponent(id)}/corrections`, req); location.hash = "#/jobs"; }
+    catch (e) { msg.replaceChildren(notice("error", e.message)); save.disabled = false; }
+  });
+
+  body.replaceChildren(
+    el("fieldset", {}, el("legend", {}, "Mano de tiro"), field("Tira con la", hand)),
+    made.length ? el("fieldset", {}, el("legend", {}, "¿Entró el tiro?"),
+      el("p", { class: "muted small" }, "Si lo sabes, indícalo: manda sobre lo que detecte ShotLab."),
+      el("div", { class: "row" }, made.map((m, i) => field(`Tiro ${ref.shots[i].index}`, m.sel)))) : "",
+    el("fieldset", {}, el("legend", {}, "Aro"),
+      el("p", { class: "muted small" }, "Toca el centro del aro y ajusta el tamaño a su anchura. Vale para todos los tiros; " +
+        "si la cámara se movió, revisa los demás. ShotLab solo sabrá si entró cuando se vea el balón llegar al aro."),
+      cams.length > 1 ? field("Cámara", camSel, "Mejor la frontal o la trasera: de lado, un tiro que pasa por delante del aro parece dentro.") : null,
+      shotRow, stage, field("Tamaño", size), state, clear),
+    el("div", { class: "row" }, save), msg);
+  pickCam();
 }

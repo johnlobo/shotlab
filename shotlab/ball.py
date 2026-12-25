@@ -313,6 +313,14 @@ class ShotResult:
     cross_t: float | None = None
 
 
+def hoop_at(marks: tuple[float, ...], t: float) -> tuple[float, float, float] | None:
+    """Aro (x, y, diámetro) de la marca más cercana a t. marks: t, x, y, diámetro repetidos."""
+    if len(marks) < 4 or len(marks) % 4:
+        return None
+    m = min((marks[i:i + 4] for i in range(0, len(marks), 4)), key=lambda q: abs(q[0] - t))
+    return float(m[1]), float(m[2]), float(m[3])
+
+
 def judge_made(track: list[BallDet], hoop: tuple[float, float, float], release_t: float,
                cfg: BallConfig) -> ShotResult:
     """Decide si el balón entra: cruce descendente del plano del aro dentro del aro y sin rebote."""

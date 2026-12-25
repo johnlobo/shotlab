@@ -358,3 +358,44 @@ def test_json_body_is_limited_before_reading_it_all(env):
             yield b"a" * 1000
     r = c.post("/api/login", content=gen(), headers={**H, "Content-Type": "application/json"})
     assert r.status_code == 413
+
+
+def test_corrections_reach_the_reanalysis(env):
+    client, app, root, data = env
+    ana, luis = client("ana"), client("luis")
+    ana.post("/api/players", json={"name": "Pablo"}, headers=H)
+    _session(root, "g1", "Pablo", type="multi", sessions=["cam_a", "cam_b"])
+    for c in ("cam_a", "cam_b"):
+        _session(root, c, "Pablo", sync={"group": "g1"})
+    url = "/api/sessions/g1/corrections"
+    good = {"hand": "right", "hoops": {"cam_b": [[5.0, 300, 210, 60]]}, "made": [[4.5, 1], [9.0, 0]]}
+    assert luis.post(url, json=good, headers=H).status_code == 404
+    assert ana.post(url, json=good).status_code == 403  # sin cabecera contra CSRF
+    for wrong in ({}, {"hand": "x"}, {"hoops": {"otra": []}}, {"hoops": {"cam_a": [[1, 2, 3]]}},
+                  {"hoops": {"cam_a": [[1, 2, 3, 0]]}}, {"hoops": {"cam_a": [[1, 2, 3, "4;rm"]]}}, {"made": [[1, 2]]}):
+        assert ana.post(url, json=wrong, headers=H).status_code == 400, wrong
+    assert ana.post("/api/sessions/cam_a/corrections", json={"hand": "left"}, headers=H).status_code == 400
+    assert ana.post(url, json=good, headers=H).status_code == 201
+    assert ana.post(url, json=good, headers=H).status_code == 409
+    calls = []
+    w = app.state.worker
+    w._run = lambda cmd, log, append=False, timeout_s=None: (calls.append((cmd[3], Path(cmd[4]).name, cmd[5:])), (0, ""))[1]
+    w.run_job(app.state.accounts.next_job())
+    assert calls == [
+        ("reanalyze", "cam_a", ["--hand", "right", "--set", "ball.made_marks=4.500,1.000,9.000,0.000"]),
+        ("reanalyze", "cam_b", ["--hand", "right", "--set", "ball.hoop_marks=5.000,300.000,210.000,60.000"]),
+        ("regroup", "g1", [])]
+
+
+def test_corrections_in_clips_use_the_clip_clock(env):
+    client, app, root, data = env
+    ana = client("ana")
+    ana.post("/api/players", json={"name": "Pablo"}, headers=H)
+    _session(root, "full", "Pablo", clips=["full_tiro01"])
+    _session(root, "full_tiro01", "Pablo", parent="full", clip_start_s=10.0)
+    ana.post("/api/sessions/full/corrections", json={"hoops": {"full": [[12.0, 300, 210, 60]]}, "made": []}, headers=H)
+    calls = []
+    w = app.state.worker
+    w._run = lambda cmd, log, append=False, timeout_s=None: (calls.append(cmd[5:]), (0, ""))[1]
+    w.run_job(app.state.accounts.next_job())
+    assert calls[1] == ["--set", "ball.hoop_marks=2.000,300.000,210.000,60.000", "--set", "ball.made_marks="]

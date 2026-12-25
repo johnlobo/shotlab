@@ -52,7 +52,7 @@ Análisis de la mecánica de tiro en baloncesto a partir de vídeo del móvil. U
    - Reprocesar un grupo: reanaliza cada cámara y ejecuta `regroup` en la misma carpeta.
 
 Estado a 2026-12-24:
-- v0.7.1 publicada el 2026-12-24 (varias cámaras por sesión, con clips), en modo escritura.
+- v0.7.2 publicada el 2026-12-25 (varias cámaras por sesión, con clips; mano, aro y resultado corregibles en la web), en modo escritura.
 - Hay 1 cuenta de administrador en `web.db`.
 - Los análisis desde la web fallaban en la v0.6.0: a la imagen le faltaban `libegl1` y `libgles2`, que
   MediaPipe necesita (detectado el 2026-12-24 con la primera subida real; corregido en el Dockerfile).
@@ -92,7 +92,7 @@ Pendiente:
 - CI (`.github/workflows/ci.yml`): pytest en cada push/PR a `main`.
 - Release (`release.yml`): al publicar una release de GitHub construye la imagen y la despliega con
   `deploy-app shotlab` por SSH. Publica con `gh release create vX.Y.Z --generate-notes` (lo hace el usuario
-  o una sesión con GitHub). Versión actual: v0.7.1 (2026-12-24).
+  o una sesión con GitHub). Versión actual: v0.7.2 (2026-12-25).
 - Si falla el pull por red, repetir en vps1: `cd ~/docker/shotlab && docker compose pull && docker compose up -d` (o relanzar el job: `gh run rerun <id> --failed`).
 - Archivos de servidor en el repo: `deploy/compose.yml` y `deploy/Caddyfile.snippet`.
 

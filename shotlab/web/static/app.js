@@ -546,12 +546,12 @@ async function renderSession(id) {
       multi ? [el("th", {}, "Media"), el("th", {}, "DE")] : []);
     const rows = [];
     if (shots.some((sh) => sh.made !== null && sh.made !== undefined)) {
-      const known = shots.filter((sh) => sh.included !== false && sh.made !== null && sh.made !== undefined);
+      const known = shots.filter((sh) => (sh.included !== false || (sh.made_source || "").startsWith("manual")) && sh.made !== null && sh.made !== undefined);
       const made = known.filter((sh) => sh.made).length;
       rows.push(el("tr", {}, el("td", {}, "Resultado"), el("td"),
         shots.map((sh) => el("td", {
           class: sh.included === false ? "lowconf" : null,
-          title: (sh.made_reason || "") + (sh.made_source === "manual" ? " (indicado a mano)" : ""),
+          title: (sh.made_reason || "") + ((sh.made_source || "").startsWith("manual") ? " (indicado a mano)" : ""),
         }, sh.made === true ? el("span", { class: "st st-ok" }, "✓ dentro")
           : sh.made === false ? el("span", { class: "st st-out" }, "✗ fuera") : "?")),
         multi ? [el("td", { class: "stat" }, known.length ? `${made}/${known.length}` : "—"), el("td")] : []));

@@ -181,3 +181,26 @@ def test_hoop_detections_on_the_shooters_hands_are_dropped():
               (t, np.array([np.nan, np.nan]), np.array([np.nan, np.nan]))]
     out = drop_hoops_on_player(dets, wrists)
     assert list(out["x"]) == [700.0, 305.0]
+
+
+def test_hoop_marks_use_the_nearest_shot():
+    from shotlab.ball import hoop_at
+
+    marks = (5.0, 100.0, 200.0, 40.0, 20.0, 300.0, 210.0, 42.0)  # la cámara se movió entre los dos tiros
+    assert hoop_at(marks, 6.0) == (100.0, 200.0, 40.0)
+    assert hoop_at(marks, 19.0) == (300.0, 210.0, 42.0)
+    assert hoop_at((), 1.0) is None and hoop_at((1.0, 2.0), 1.0) is None
+
+
+def test_made_marks_go_to_the_shot_at_that_time():
+    from types import SimpleNamespace as N
+
+    from shotlab.config import Config
+    from shotlab.pipeline import apply_manual_made
+
+    shots = [N(release=N(t=t), made=None, made_source=None) for t in (5.0, 14.0, 22.0)]
+    cfg = Config()
+    cfg.ball.made_marks = (14.2, 1.0, 22.0, 0.0, 40.0, 1.0)  # la última no es de ningún tiro
+    apply_manual_made(shots, cfg)
+    assert [s.made for s in shots] == [None, True, False]
+    assert shots[1].made_source == "manual"

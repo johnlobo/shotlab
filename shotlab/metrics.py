@@ -161,6 +161,19 @@ def detect_shooting_hand(df: pd.DataFrame) -> HandResult:
     return HandResult(side, conf, "altura_maxima", scores)
 
 
+def arm_visibility(raw: pd.DataFrame, releases: list[float], min_conf: float,
+                   before_s: float = 0.9, after_s: float = 0.5) -> dict[str, float] | None:
+    """Fracción de frames, alrededor de cada release, en que se ven codo y muñeca de cada brazo."""
+    t = raw["t"].to_numpy(float)
+    m = np.zeros(len(raw), dtype=bool)
+    for r in releases:
+        m |= (t >= r - before_s) & (t <= r + after_s)
+    if not m.any():
+        return None
+    return {s: round(float(np.mean([np.mean(raw[f"{s}_{j}_c"].to_numpy(float)[m] >= min_conf)
+                                    for j in ("elbow", "wrist")])), 3) for s in SIDES}
+
+
 @dataclass
 class BodyScale:
     torso_px: float

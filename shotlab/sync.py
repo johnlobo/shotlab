@@ -423,11 +423,16 @@ def combine_reports(dirs: list[Path], syncs: list[CameraSync], reference: int, c
         "session": dict(ref.get("session") or {}, camera="+".join(c.camera for c in syncs),
                         fps=max(fps) if fps else None,
                         hoop=next(((r.get("session") or {}).get("hoop") for r in reps
-                                   if (r.get("session") or {}).get("hoop")), None)),
+                                   if (r.get("session") or {}).get("hoop")), None),
+                        hoop_marks=next(((r.get("session") or {}).get("hoop_marks") for r in reps
+                                         if (r.get("session") or {}).get("hoop_marks")), None)),
         "view_estimate": {"view": "side" if any(c.view == "side" and c.synced for c in syncs) else
                           (ref.get("view_estimate") or {}).get("view"),
                           "yaw_deg": (ref.get("view_estimate") or {}).get("yaw_deg")},
         "hand": ref.get("hand"),
+        "arm_visibility": ref.get("arm_visibility"),
+        "camera_hands": [dict(r["hand"], camera=c.camera) for k, (r, c) in enumerate(zip(reps, syncs))
+                         if k != reference and (r.get("hand") or {}).get("source") == "auto"],
         "warnings": [f"Cámara {c.camera}: {w}" for c in syncs for w in c.warnings],
         "shots": shots,
     }
